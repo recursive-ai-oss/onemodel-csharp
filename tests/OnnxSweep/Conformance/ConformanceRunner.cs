@@ -189,7 +189,8 @@ public static class ConformanceRunner
     {
         if (e.Kind == SessionErrorKind.UnsupportedOperator)
         {
-            return CaseStatus.UnsupportedOp;
+            // An operator that only fails because its operand is a string tensor is a gap of type, as it was before strings could enter a session.
+            return typeGap is not null && e.Message.Contains("cannot take strings", StringComparison.Ordinal) ? CaseStatus.UnsupportedType : CaseStatus.UnsupportedOp;
         }
 
         if (e.Kind == SessionErrorKind.ExactModeUnavailable)

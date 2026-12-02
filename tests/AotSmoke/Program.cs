@@ -134,6 +134,38 @@ foreach (ArithmeticMode mode in new[] { ArithmeticMode.Fast, ArithmeticMode.Exac
     }
 }
 
+// A scikit-learn classifier with string labels and the default ZipMap: the labels as strings and the probabilities as one map per row,
+// with ONNX Runtime's key order, in both modes.
+using JsonDocument zipDoc = JsonDocument.Parse(Open("rf_string_zipmap.json"));
+float[] zipInput = [.. zipDoc.RootElement.GetProperty("input").EnumerateArray().Select(e => (float)e.GetDouble())];
+string[] zipLabels = [.. zipDoc.RootElement.GetProperty("labels").EnumerateArray().Select(e => e.GetString()!)];
+string[] zipKeys = [.. zipDoc.RootElement.GetProperty("keys").EnumerateArray().Select(e => e.GetString()!)];
+float[] zipProbabilities = [.. zipDoc.RootElement.GetProperty("probabilities").EnumerateArray().Select(e => (float)e.GetDouble())];
+int[] zipShape = [.. zipDoc.RootElement.GetProperty("shape").EnumerateArray().Select(e => e.GetInt32())];
+foreach (ArithmeticMode mode in new[] { ArithmeticMode.Fast, ArithmeticMode.Exact })
+{
+    using Model m = Model.Load(Open("rf_string_zipmap.onnx"), new ModelOptions { Mode = mode });
+    string[] labels = m.RunStrings<float>(zipInput, zipShape, m.Session.Outputs[0].Name);
+    var maps = m.RunStringMaps<float>(zipInput, zipShape, m.Session.Outputs[1].Name);
+    double worst = 0;
+    bool keysEqual = true;
+    for (int r = 0; r < maps.Count; r++)
+    {
+        keysEqual &= maps[r].Keys.SequenceEqual(zipKeys);
+        for (int k = 0; k < zipKeys.Length; k++)
+        {
+            worst = Math.Max(worst, Math.Abs(maps[r][zipKeys[k]] - zipProbabilities[(r * zipKeys.Length) + k]));
+        }
+    }
+
+    bool labelsEqual = labels.AsSpan().SequenceEqual(zipLabels);
+    Console.WriteLine($"{mode}: string-label classifier with ZipMap, labels {(labelsEqual ? "equal" : "DIFFER")}, keys {(keysEqual ? "equal" : "DIFFER")}, max probability difference {worst:E2}");
+    if (!labelsEqual || !keysEqual || maps.Count != zipShape[0] || worst > 1e-5)
+    {
+        return 10;
+    }
+}
+
 // int8: a dynamically quantized MLP and a static QDQ convolution net (made with ONNX Runtime's quantization tool) against ONNX Runtime's
 // output. Integer products are exact, so the only differences are float roundings and the odd 8-bit step; the bound is loose on purpose.
 foreach ((string name, double bound) in new[] { ("int8_dyn", 2e-2), ("int8_qdq", 1e-1) })

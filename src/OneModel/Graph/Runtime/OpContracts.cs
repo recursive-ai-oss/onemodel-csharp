@@ -142,6 +142,12 @@ internal abstract class OpKernel : IDisposable
     /// </summary>
     public virtual int ViewOfInput => -1;
 
+    /// <summary>
+    /// True when output <paramref name="output"/> is a string tensor or a sequence of maps (the packed kinds of <see cref="PackedValue"/>) rather
+    /// than numbers. Such values travel as opaque bytes, so the session refuses to feed them to any operator but Identity.
+    /// </summary>
+    public virtual bool OutputIsText(int output) => false;
+
     /// <summary>States the element type and shape of every output for the input types and shapes in <paramref name="ctx"/>.</summary>
     public abstract void Infer(InferContext ctx);
 

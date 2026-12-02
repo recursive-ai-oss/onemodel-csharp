@@ -9,8 +9,8 @@ namespace RecursiveAI.OneModel.Graph;
 /// <param name="Dims">The declared extents; empty when <paramref name="HasShape"/> is false. A symbolic or unknown extent has
 /// <see cref="IrDim.IsFixed"/> false (<see cref="IrDim.Param"/> names it when the model does).</param>
 /// <param name="HasShape">Whether the model declares a shape at all.</param>
-/// <param name="Kind">Tensor, or Sequence or Optional, which a session takes and returns as a rank-1 U8 <see cref="PackedValue"/> (then
-/// <see cref="DType"/> is U8 and there is no shape).</param>
+/// <param name="Kind">Tensor, or Sequence, Optional, StringTensor or SequenceOfMaps, which a session takes and returns as a rank-1 U8
+/// <see cref="PackedValue"/> (then <see cref="DType"/> is U8 and there is no shape; <see cref="ModelValues"/> makes and reads the string and map ones).</param>
 public sealed record TensorInfo(string Name, DType DType, ImmutableArray<IrDim> Dims, bool HasShape, TensorInfoKind Kind = TensorInfoKind.Tensor)
 {
     /// <summary>The number of dimensions, or -1 when the model declares no shape.</summary>

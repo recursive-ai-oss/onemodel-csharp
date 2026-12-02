@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.IO;
 using System.Linq;
@@ -146,21 +147,113 @@ public sealed class Model : IDisposable
         where TIn : unmanaged
         where TOut : unmanaged => RunNamed<TIn, TOut>(input, shape, outputName, out outputShape);
 
+    /// <summary>
+    /// Runs the model and returns one output that holds strings: a classifier's labels when it was exported with string class labels
+    /// (scikit-learn does this when <c>y</c> holds strings).
+    /// </summary>
+    /// <typeparam name="TIn">Must match the model input's element type.</typeparam>
+    /// <param name="input">The values in row-major order.</param>
+    /// <param name="shape">The input's shape; empty takes it from the model as in <see cref="Run{TIn, TOut}(ReadOnlySpan{TIn}, ReadOnlySpan{int})"/>.</param>
+    /// <param name="outputName">The name of the output to return; <see cref="Session.Outputs"/> lists them.</param>
+    /// <returns>One string per element, row-major.</returns>
+    /// <exception cref="SessionException">As <see cref="Run(float[])"/>; also if the model has no output with that name or it does not hold strings.</exception>
+    public string[] RunStrings<TIn>(ReadOnlySpan<TIn> input, ReadOnlySpan<int> shape, string outputName)
+        where TIn : unmanaged
+    {
+        using Tensor outT = RunOwned(input, shape, outputName, TensorInfoKind.StringTensor);
+        return ModelValues.ReadStrings(outT);
+    }
+
+    /// <summary>
+    /// Runs the model and returns one output that is a sequence of maps from integer class labels to probabilities: what a classifier
+    /// exported with integer labels and <c>ZipMap</c> (the default of scikit-learn and LightGBM exports) produces.
+    /// </summary>
+    /// <typeparam name="TIn">Must match the model input's element type.</typeparam>
+    /// <param name="input">The values in row-major order.</param>
+    /// <param name="shape">The input's shape; empty takes it from the model.</param>
+    /// <param name="outputName">The name of the output to return.</param>
+    /// <returns>One read-only dictionary per row, keyed by class label in the model's class order.</returns>
+    /// <exception cref="SessionException">As <see cref="RunStrings{TIn}"/>; also if the maps are keyed by strings.</exception>
+    public IReadOnlyList<IReadOnlyDictionary<long, float>> RunInt64Maps<TIn>(ReadOnlySpan<TIn> input, ReadOnlySpan<int> shape, string outputName)
+        where TIn : unmanaged
+    {
+        using Tensor outT = RunOwned(input, shape, outputName, TensorInfoKind.SequenceOfMaps);
+        try
+        {
+            return ModelValues.ReadInt64Maps(outT);
+        }
+        catch (ArgumentException e)
+        {
+            throw new SessionException(SessionErrorKind.InvalidInput, $"Output '{outputName}': {e.Message}");
+        }
+    }
+
+    /// <summary>
+    /// As <see cref="RunInt64Maps{TIn}"/> for a classifier exported with string class labels: one dictionary per row keyed by the label.
+    /// </summary>
+    /// <typeparam name="TIn">Must match the model input's element type.</typeparam>
+    /// <param name="input">The values in row-major order.</param>
+    /// <param name="shape">The input's shape; empty takes it from the model.</param>
+    /// <param name="outputName">The name of the output to return.</param>
+    /// <returns>One read-only dictionary per row, keyed by class label in the model's class order.</returns>
+    /// <exception cref="SessionException">As <see cref="RunStrings{TIn}"/>; also if the maps are keyed by integers.</exception>
+    public IReadOnlyList<IReadOnlyDictionary<string, float>> RunStringMaps<TIn>(ReadOnlySpan<TIn> input, ReadOnlySpan<int> shape, string outputName)
+        where TIn : unmanaged
+    {
+        using Tensor outT = RunOwned(input, shape, outputName, TensorInfoKind.SequenceOfMaps);
+        try
+        {
+            return ModelValues.ReadStringMaps(outT);
+        }
+        catch (ArgumentException e)
+        {
+            throw new SessionException(SessionErrorKind.InvalidInput, $"Output '{outputName}': {e.Message}");
+        }
+    }
+
     private TOut[] RunNamed<TIn, TOut>(ReadOnlySpan<TIn> input, ReadOnlySpan<int> shape, string outName, out Shape outputShape)
         where TIn : unmanaged
         where TOut : unmanaged
     {
-        int primary = PrimaryInput();
-        bool found = false;
-        foreach (TensorInfo o in Session.Outputs)
+        using Tensor outT = RunOwned(input, shape, outName, TensorInfoKind.Tensor);
+        if (outT.DType != DTypes.Of<TOut>())
         {
-            found |= o.Name == outName;
+            throw new SessionException(SessionErrorKind.InvalidInput, $"Output '{outName}' holds {outT.DType}, not {DTypes.Of<TOut>()}.");
         }
 
-        if (!found)
+        outputShape = outT.Shape;
+        return outT.ToArray<TOut>();
+    }
+
+    // Runs the model for one named output of the given kind and returns it, owned by the caller.
+    private Tensor RunOwned<TIn>(ReadOnlySpan<TIn> input, ReadOnlySpan<int> shape, string outName, TensorInfoKind wanted)
+        where TIn : unmanaged
+    {
+        int primary = PrimaryInput();
+        TensorInfo? found = null;
+        foreach (TensorInfo o in Session.Outputs)
+        {
+            if (o.Name == outName)
+            {
+                found = o;
+            }
+        }
+
+        if (found is null)
         {
             string names = string.Join(", ", Session.Outputs.Select(o => "'" + o.Name + "'"));
             throw new SessionException(SessionErrorKind.InvalidInput, $"The model has no output named '{outName}'; its outputs are {names}.");
+        }
+
+        if (found.Kind != wanted)
+        {
+            string how = found.Kind switch
+            {
+                TensorInfoKind.StringTensor => "RunStrings",
+                TensorInfoKind.SequenceOfMaps => "RunInt64Maps or RunStringMaps",
+                _ => "Model.Session.Run and PackedValue",
+            };
+            throw new SessionException(SessionErrorKind.InvalidInput, $"Output '{outName}' is {(found.Kind == TensorInfoKind.Tensor ? "a tensor" : found.Kind.ToString())}; read it with {(found.Kind == TensorInfoKind.Tensor ? "Run<TIn, TOut>" : how)}.");
         }
 
         Span<int> resolved = stackalloc int[StackDims];
@@ -180,14 +273,7 @@ public sealed class Model : IDisposable
             Span<string> outNames = [outName];
             Span<Tensor> outs = [default];
             Session.Run(inNames, ins, outNames, outs);
-            using Tensor outT = outs[0];
-            if (outT.DType != DTypes.Of<TOut>())
-            {
-                throw new SessionException(SessionErrorKind.InvalidInput, $"Output '{outName}' holds {outT.DType}, not {DTypes.Of<TOut>()}.");
-            }
-
-            outputShape = outT.Shape;
-            return outT.ToArray<TOut>();
+            return outs[0];
         }
         finally
         {

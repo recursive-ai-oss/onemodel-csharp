@@ -30,6 +30,49 @@ internal sealed class ModelBuilder
         return this;
     }
 
+    /// <summary>Declares a graph output that is a sequence of maps from <paramref name="keyType"/> (7 int64, 8 string) to float32, as ZipMap produces.</summary>
+    public ModelBuilder SequenceOfMapsOutput(string name, int keyType)
+    {
+        var value = new Msg();
+        var valueTensor = new Msg();
+        valueTensor.Varint(1, 1);
+        value.Bytes(1, valueTensor.ToArray());
+        var map = new Msg();
+        map.Varint(1, (ulong)keyType);
+        map.Bytes(2, value.ToArray());
+        var elem = new Msg();
+        elem.Bytes(5, map.ToArray());
+        var seq = new Msg();
+        seq.Bytes(1, elem.ToArray());
+        var type = new Msg();
+        type.Bytes(4, seq.ToArray());
+        var vi = new Msg();
+        vi.String(1, name);
+        vi.Bytes(2, type.ToArray());
+        _outputs.Add(vi.ToArray());
+        return this;
+    }
+
+    /// <summary>Adds a string initializer (UTF-8 elements in string_data).</summary>
+    public ModelBuilder StringInitializer(string name, string[] values, params long[] dims)
+    {
+        var t = new Msg();
+        foreach (long d in dims)
+        {
+            t.Varint(1, (ulong)d);
+        }
+
+        t.Varint(2, 8);
+        foreach (string v in values)
+        {
+            t.String(6, v);
+        }
+
+        t.String(8, name);
+        _inits.Add(t.ToArray());
+        return this;
+    }
+
     public ModelBuilder Initializer(string name, float[] values, params long[] dims)
     {
         byte[] raw = new byte[values.Length * 4];

@@ -38,4 +38,4 @@ Looking for how to use the library? See the [usage guide](guide/README.md).
 | The OneModel model file: header, JSON manifest, aligned tensors, reading and writing rules (version 1, unstable until 1.0) | [format.md](format.md) |
 | Conformance: onnx/backend/test results per operator, method, gaps | [conformance.md](conformance.md) |
 | Operators added for coverage: settled semantics, exactness | [ops-coverage.md](ops-coverage.md) |
-| Tree-ensemble operators (`ai.onnx.ml`): semantics, limits, differences from ONNX Runtime | [ops-ml.md](ops-ml.md) |
+| Tree-ensemble operators and ZipMap (`ai.onnx.ml`): semantics, string labels, maps, limits, differences from ONNX Runtime | [ops-ml.md](ops-ml.md) |

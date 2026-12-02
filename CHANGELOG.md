@@ -6,12 +6,12 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ### Added
 
-- `ai.onnx.ml` tree ensembles: `TreeEnsembleRegressor` and `TreeEnsembleClassifier` (opsets 1 to 3, including the `*_as_tensor` attributes) and `TreeEnsemble` (opset 5, including `BRANCH_MEMBER`), as exported by skl2onnx (scikit-learn) and onnxmltools (XGBoost, LightGBM). All node modes, aggregate functions, base values and post transforms; float32 and float64 inputs. They run in fast and exact mode alike with the same bits on every ISA and thread count; exact mode refuses only PROBIT and the opset 5 post transforms. Checked against ONNX Runtime 1.31.1 on 227 generated cases; the two `tree_ensemble` backend cases now pass. Semantics, limits and the few differences from ONNX Runtime: `docs/ops-ml.md`.
-- `Model.Run<TIn, TOut>(input, shape, outputName)` (and an overload that also returns the output shape): reads one named output of a model with several, such as a classifier's labels and probabilities.
-
-### Known limits
-
-- Classifiers with string labels (`classlabels_strings`) and models with `ZipMap` fail at session creation with a message that says how to export without them (integer labels; `zipmap=False`).
+- `ai.onnx.ml` tree ensembles: `TreeEnsembleRegressor` and `TreeEnsembleClassifier` (opsets 1 to 3, including the `*_as_tensor` attributes) and `TreeEnsemble` (opset 5, including `BRANCH_MEMBER`), as exported by skl2onnx (scikit-learn) and onnxmltools (XGBoost, LightGBM). All node modes, aggregate functions, base values and post transforms; float32 and float64 inputs. They run in fast and exact mode alike with the same bits on every ISA and thread count; exact mode refuses only PROBIT and the opset 5 post transforms. Checked against ONNX Runtime 1.31.1 on 437 generated cases; the two `tree_ensemble` backend cases now pass. Semantics, limits and the few differences from ONNX Runtime: `docs/ops-ml.md`.
+- `ai.onnx.ml.ZipMap` and string class labels (`classlabels_strings`): models exported with the default options of skl2onnx and onnxmltools (DecisionTree, RandomForest, ExtraTrees, GradientBoosting and HistGradientBoosting from scikit-learn; XGBoost; LightGBM; classifiers and regressors, binary and multi-class, integer and string labels) load and run, and every output is readable. Guide: `docs/guide/tree-models.md`.
+- `ModelValues`: makes and reads string tensors (`Strings`, `ReadStrings`) and the sequences of maps ZipMap produces (`ReadInt64Maps`, `ReadStringMaps` as one read-only dictionary per row, in the model's class order), with `IsStrings` and `IsMaps`.
+- `TensorInfoKind.StringTensor` and `TensorInfoKind.SequenceOfMaps`, and `PackedKind.StringTensor` and `PackedKind.MapSequence`: a session input or output that holds strings or maps. They travel as opaque `U8` tensors and only `Identity` and the tree operators take them; any other operator that would receive one fails when the session is created, naming it.
+- `Model.Run<TIn, TOut>(input, shape, outputName)` (and an overload that also returns the output shape) reads one named output of a model with several, such as a classifier's labels and probabilities; `Model.RunStrings`, `RunInt64Maps` and `RunStringMaps` read string labels and ZipMap results by name.
+- String initializers and string graph inputs are accepted; the OneModel format already stored them, and a converted classifier gives the same outputs bit for bit.
 
 ## [1.3.0] - 2026-11-12
 

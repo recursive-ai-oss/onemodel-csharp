@@ -1,6 +1,6 @@
 # Tree-ensemble operators (`ai.onnx.ml`)
 
-`TreeEnsembleRegressor` and `TreeEnsembleClassifier` (domain `ai.onnx.ml`, opsets 1 to 3, including the `*_as_tensor` attributes of opset 3) and `TreeEnsemble` (opset 5, with `BRANCH_MEMBER`). These are what scikit-learn (skl2onnx), XGBoost and LightGBM (onnxmltools) export. The rest of `ai.onnx.ml` is not implemented.
+`TreeEnsembleRegressor` and `TreeEnsembleClassifier` (domain `ai.onnx.ml`, opsets 1 to 3, including the `*_as_tensor` attributes of opset 3), `TreeEnsemble` (opset 5, with `BRANCH_MEMBER`) and `ZipMap` (opset 1). These are what scikit-learn (skl2onnx), XGBoost and LightGBM (onnxmltools) export, with their default options: string class labels and the ZipMap that ends a scikit-learn or LightGBM classifier are supported. A model's other operators in these exports are `Cast` and `Identity` (which already ran). The rest of `ai.onnx.ml` is not implemented.
 
 The text is normative for the kernels. Semantics the ONNX text (`Operators-ml.md`) leaves open were settled by ONNX Runtime 1.31.1's output on crafted models; where ONNX Runtime contradicts the specification, the specification is followed and the difference is listed under "Differences from ONNX Runtime".
 
@@ -9,7 +9,7 @@ The text is normative for the kernels. Semantics the ONNX text (`Operators-ml.md
 - Input `X`: float32 or float64, 1-D (read as one row, `[1, F]`) or 2-D `[N, F]`. The classifier also takes int32 and int64; the legacy regressor takes them as well (ONNX Runtime does not). float16 is not supported. A feature id `>= F` is an error at the first run that sees `F`.
 - Accumulation happens in the input's type: float32 for float32, float64 for float64 (int inputs use float32). Thresholds are compared as doubles.
 - Legacy regressor: `Y` is float32 `[N, n_targets]`. Opset 5 `TreeEnsemble`: `Y` has the input's type.
-- Legacy classifier: `Y` int64 labels `[N]`, `Z` float32 scores `[N, C]`.
+- Legacy classifier: `Y` the labels `[N]` (int64 for `classlabels_int64s`, a string tensor for `classlabels_strings`), `Z` float32 scores `[N, C]`.
 - Shapes, attribute lengths, node, tree and class ids and cycles are validated when the session is created, with sizes checked before anything is allocated; errors are `SessionException` naming the operator and the attribute. The number of targets is limited to 2^20.
 
 ## Trees
@@ -31,7 +31,24 @@ C is the length of `classlabels_int64s`. Votes are summed per class in the same 
 - **Binary form** (C = 2 and every vote is for class 0): s is class 0's sum, plus `base_values[0]` if class 0 was voted. The scores are `[1-s, s]` when every leaf weight is non-negative and `[-s, s]` otherwise. LOGISTIC gives `[sigmoid(-s), sigmoid(s)]`; SOFTMAX and SOFTMAX_ZERO leave the scores as they are. The label is class 1 when `s > 0.5` (all weights non-negative) or `s > 0`.
 - **Votes only for class 1** (C = 2): the label is class 1 when its score is above 0.5 (weights non-negative) or 0.
 - **Otherwise**: per-class sums; `base_values` (length C) are added to all classes and mark them scored. The label is the first class with the largest score among scored classes; a row where no class is scored gets label 0. SOFTMAX runs over all classes; SOFTMAX_ZERO leaves classes whose score is exactly 0 out of the sum and outputs 0 for them; LOGISTIC and PROBIT are elementwise.
-- `classlabels_strings` and ZipMap are not supported (below).
+- With `classlabels_strings` the winning class is chosen as above and its string is written to `Y`; the scores are unchanged.
+
+## ZipMap
+
+`ZipMap` takes float32 scores `[N, C]` and the attribute `classlabels_int64s` or `classlabels_strings` (exactly one, 1 to 2^20 entries, C of them) and makes a sequence of N maps from label to score, in the order the attribute lists the labels. Every map has the same keys. It only moves bits, so it is exact. A score tensor whose column count differs from the label count, whose rank is not 2 or whose type is not float32 is an error when the plan is made.
+
+## Strings and maps in a session
+
+The tensor layer has no string type and no map type, and the numeric kernels never see them. A string tensor or a sequence of maps travels through a plan as one opaque rank-1 `U8` tensor (the packed-value family of `PackedValue`, kinds `StringTensor` and `MapSequence`; the layout is internal and may change). `TensorInfo.Kind` says which: `TensorInfoKind.StringTensor` or `TensorInfoKind.SequenceOfMaps`.
+
+- **Where they come from.** A classifier with `classlabels_strings` (its output 0), ZipMap, a string graph input and a string initializer. A string initializer is held as a packed string tensor.
+- **Where they go.** Only `Identity` takes them (it is a view of its input). Any other operator that would receive one fails when the session is created with `SessionErrorKind.UnsupportedOperator`, naming the operator, rather than reading garbage. The check follows the values from where they enter through `Identity` nodes.
+- **Size.** The output size of a string-label classifier depends on which labels win, so that kernel allocates its outputs when it runs, from the run's arena. Steady-state runs allocate nothing from the heap in the numeric path; reading the result into `string[]` and dictionaries allocates, as any managed result does.
+- **Strings are UTF-8**; invalid bytes read back as U+FFFD. The readers check every length against the bytes that remain before allocating, refuse more than 2^29 strings or a key set of no keys, and throw `FormatException` for cut-short or inconsistent bytes and `ArgumentException` for a tensor that is not the kind asked for.
+
+### Reading them
+
+`ModelValues` (public) makes and reads the tensors: `Strings(values, shape)`, `IsStrings`, `IsMaps`, `ReadStrings(value[, out shape])`, `ReadInt64Maps(value)` and `ReadStringMaps(value)`. The maps come back as one `IReadOnlyDictionary<TKey, float>` per row, enumerating in the model's class order (the order of ONNX Runtime's dictionaries); the rows share the keys. On the happy path `Model.RunStrings<TIn>`, `RunInt64Maps<TIn>` and `RunStringMaps<TIn>` run the model and return one named output; `Run<TIn, TOut>(input, shape, outputName)` does the same for numeric outputs. A call that names an output of another kind throws a `SessionException` that says which method reads it. Example: [guide/tree-models.md](guide/tree-models.md).
 
 ## Post transforms
 
@@ -43,10 +60,10 @@ Traversal is comparisons and sums in a fixed order, so fast and exact mode run t
 
 ## Not supported
 
-- **`classlabels_strings`**: there are no string tensors. Session creation fails naming the operator and advising integer labels (encode `y` before fitting and map the int64 label back yourself).
-- **ZipMap** (a classifier's probabilities as a sequence of maps): there is no map value type. Session creation fails naming ZipMap. Export without it: skl2onnx `options={id(model): {'zipmap': False}}` in `convert_sklearn`; onnxmltools `convert_lightgbm(..., zipmap=False)`. XGBoost classifiers exported with onnxmltools do not contain ZipMap. (onnxmltools' XGBoost converter needs an integer `target_opset` of 15 or less.)
-- Classifiers have two outputs, so read them by name: `Model.Run<TIn, TOut>(input, shape, outputName)`. The single-output overloads refuse a model with two outputs.
-- The GPU package has no kernels for these operators; a session with `Device = Gpu` keeps them on the CPU, the node's reason being "not an ONNX-domain operator".
+- Other `ai.onnx.ml` operators (`LabelEncoder`, `ArrayFeatureExtractor`, `Binarizer`, the scalers, encoders, imputers, SVM and linear models) and string operators in the default domain. Models whose export puts one of these in front of the trees fail at session creation naming the operator.
+- float16 inputs; more than 2^20 targets or classes.
+- A string or map value consumed by anything but `Identity` (above).
+- The GPU package has no kernels for these operators; a session with `Device = Gpu` keeps them on the CPU, the node's reason being "not an ONNX-domain operator", and runs the same results. With `RequireGpu` it fails naming them.
 
 ## Differences from ONNX Runtime 1.31.1
 
@@ -61,7 +78,11 @@ Found by running crafted models; each is a place where we follow the specificati
 
 ## Checks
 
-`tools/ml_oracle.py` builds 227 cases (scikit-learn trees, forests and gradient boosting through skl2onnx; XGBoost and LightGBM through onnxmltools, on synthetic data; hand-built graphs for every mode, aggregate, post transform and opset), runs ONNX Runtime 1.31.1 on them and writes `testdata/ops-ml/cases.json.gz` with versions recorded. `MlOracleTests` runs each case in both modes on every kernel path and on 1 and 4 threads: labels equal, scores within the case tolerance, exact results bit-identical across paths and threads. Errors against ONNX Runtime (fast mode, one thread; scaled = max abs error / max abs reference value, at least 1e-3) by case group:
+`tools/ml_oracle.py` builds the cases and runs ONNX Runtime 1.31.1 on them: `testdata/ops-ml/cases.json.gz` (227 cases: scikit-learn trees, forests and gradient boosting through skl2onnx with ZipMap off; XGBoost and LightGBM through onnxmltools; hand-built graphs for every mode, aggregate, post transform and opset) and `testdata/ops-ml/default-exports.json.gz` (210 cases: every classifier and regressor of the matrix below exported with the exporters' default options). The matrix: scikit-learn `DecisionTree`, `RandomForest`, `ExtraTrees`, `GradientBoosting` and `HistGradientBoosting`, classifiers (binary and multi-class, integer and string labels, with ZipMap as the default and without) and regressors; XGBoost classifiers (binary, multi-class) and regressor; LightGBM classifiers (binary, multi-class, integer and string labels, with and without ZipMap) and regressor; all on synthetic data, each at ml opsets 1 and 3 and with and without NaN rows. `HistGradientBoosting*` needs one adaptation: skl2onnx 1.20.0 hands booleans to an integer-list attribute, which the onnx package refuses, so the generator converts those to 0/1 while exporting.
+
+`MlOracleTests` runs each case in both modes on every kernel path and on 1 and 4 threads: labels and strings equal, map keys equal in order, scores within the case tolerance, exact results bit-identical across paths and threads. `EveryDefaultExportIsReadableThroughTheHappyPath` reads every output of every classifier case through `Model.Load` and the accessor for its kind. The operators seen in the default exports are `TreeEnsembleClassifier`, `TreeEnsembleRegressor`, `ZipMap`, `Cast` (int64 labels) and `Identity` (string labels, LightGBM's renamed outputs).
+
+Errors against ONNX Runtime (fast mode, one thread; scaled = max abs error / max abs reference value, at least 1e-3) by case group. The probabilities of ZipMap cases are the map values:
 
 | Case group | Cases | Max abs error | Max scaled error | Label outputs differing |
 |---|---|---|---|---|
@@ -80,6 +101,13 @@ Found by running crafted models; each is a place where we follow the specificati
 | onnxmltools_LGBMRegressor | 4 | 0.00E+000 | 0.00E+000 | 0 |
 | onnxmltools_XGBClassifier | 8 | 1.19E-007 | 1.22E-007 | 0 |
 | onnxmltools_XGBRegressor | 8 | 0.00E+000 | 0.00E+000 | 0 |
+| onnxmltools_default_LGBMClassifier int labels, ZipMap | 8 | 5.96E-008 | 8.20E-008 | 0 |
+| onnxmltools_default_LGBMClassifier int labels, no ZipMap | 8 | 5.96E-008 | 8.20E-008 | 0 |
+| onnxmltools_default_LGBMClassifier string labels, ZipMap | 8 | 5.96E-008 | 8.20E-008 | 0 |
+| onnxmltools_default_LGBMClassifier string labels, no ZipMap | 8 | 5.96E-008 | 8.20E-008 | 0 |
+| onnxmltools_default_LGBMRegressor | 2 | 0.00E+000 | 0.00E+000 | 0 |
+| onnxmltools_default_XGBClassifier int labels | 4 | 5.96E-008 | 6.56E-008 | 0 |
+| onnxmltools_default_XGBRegressor | 2 | 0.00E+000 | 0.00E+000 | 0 |
 | reg_AVERAGE | 5 | 0.00E+000 | 0.00E+000 | 0 |
 | reg_MAX | 5 | 0.00E+000 | 0.00E+000 | 0 |
 | reg_MIN | 5 | 0.00E+000 | 0.00E+000 | 0 |
@@ -100,10 +128,35 @@ Found by running crafted models; each is a place where we follow the specificati
 | skl2onnx_GradientBoostingRegressor | 4 | 0.00E+000 | 0.00E+000 | 0 |
 | skl2onnx_RandomForestClassifier | 8 | 0.00E+000 | 0.00E+000 | 0 |
 | skl2onnx_RandomForestRegressor | 8 | 0.00E+000 | 0.00E+000 | 0 |
+| skl2onnx_default_DecisionTreeClassifier int labels, ZipMap | 8 | 0.00E+000 | 0.00E+000 | 0 |
+| skl2onnx_default_DecisionTreeClassifier int labels, no ZipMap | 8 | 0.00E+000 | 0.00E+000 | 0 |
+| skl2onnx_default_DecisionTreeClassifier string labels, ZipMap | 8 | 0.00E+000 | 0.00E+000 | 0 |
+| skl2onnx_default_DecisionTreeClassifier string labels, no ZipMap | 8 | 0.00E+000 | 0.00E+000 | 0 |
+| skl2onnx_default_DecisionTreeRegressor | 2 | 0.00E+000 | 0.00E+000 | 0 |
+| skl2onnx_default_ExtraTreesClassifier int labels, ZipMap | 8 | 0.00E+000 | 0.00E+000 | 0 |
+| skl2onnx_default_ExtraTreesClassifier int labels, no ZipMap | 8 | 0.00E+000 | 0.00E+000 | 0 |
+| skl2onnx_default_ExtraTreesClassifier string labels, ZipMap | 8 | 0.00E+000 | 0.00E+000 | 0 |
+| skl2onnx_default_ExtraTreesClassifier string labels, no ZipMap | 8 | 0.00E+000 | 0.00E+000 | 0 |
+| skl2onnx_default_ExtraTreesRegressor | 2 | 0.00E+000 | 0.00E+000 | 0 |
+| skl2onnx_default_GradientBoostingClassifier int labels, ZipMap | 8 | 5.96E-008 | 8.43E-008 | 0 |
+| skl2onnx_default_GradientBoostingClassifier int labels, no ZipMap | 8 | 5.96E-008 | 8.43E-008 | 0 |
+| skl2onnx_default_GradientBoostingClassifier string labels, ZipMap | 8 | 5.96E-008 | 8.43E-008 | 0 |
+| skl2onnx_default_GradientBoostingClassifier string labels, no ZipMap | 8 | 5.96E-008 | 8.43E-008 | 0 |
+| skl2onnx_default_GradientBoostingRegressor | 2 | 0.00E+000 | 0.00E+000 | 0 |
+| skl2onnx_default_HistGradientBoostingClassifier int labels, ZipMap | 8 | 5.96E-008 | 8.10E-008 | 0 |
+| skl2onnx_default_HistGradientBoostingClassifier int labels, no ZipMap | 8 | 5.96E-008 | 8.10E-008 | 0 |
+| skl2onnx_default_HistGradientBoostingClassifier string labels, ZipMap | 8 | 5.96E-008 | 8.10E-008 | 0 |
+| skl2onnx_default_HistGradientBoostingClassifier string labels, no ZipMap | 8 | 5.96E-008 | 8.10E-008 | 0 |
+| skl2onnx_default_HistGradientBoostingRegressor | 2 | 0.00E+000 | 0.00E+000 | 0 |
+| skl2onnx_default_RandomForestClassifier int labels, ZipMap | 8 | 0.00E+000 | 0.00E+000 | 0 |
+| skl2onnx_default_RandomForestClassifier int labels, no ZipMap | 8 | 0.00E+000 | 0.00E+000 | 0 |
+| skl2onnx_default_RandomForestClassifier string labels, ZipMap | 8 | 0.00E+000 | 0.00E+000 | 0 |
+| skl2onnx_default_RandomForestClassifier string labels, no ZipMap | 8 | 0.00E+000 | 0.00E+000 | 0 |
+| skl2onnx_default_RandomForestRegressor | 2 | 0.00E+000 | 0.00E+000 | 0 |
 | v5_f32 | 13 | 5.96E-008 | 8.07E-008 | 0 |
 | v5_f32 (PROBIT) | 1 | 2.37E-003 | 1.01E-003 | 0 |
 | v5_f64 | 13 | 5.23E-008 | 8.39E-008 | 0 |
 | v5_f64 (PROBIT) | 1 | 2.86E-003 | 1.16E-003 | 0 |
 | v5_set | 1 | 0.00E+000 | 0.00E+000 | 0 |
 
-The table is reproducible with `ONEMODEL_ML_REPORT=<file>` set while running `MlOracleTests`. The largest errors are the PROBIT groups (ONNX Runtime's approximation); the rest are float32 rounding or zero. The two backend cases `test_ai_onnx_ml_tree_ensemble_set_membership` and `_single_tree` pass in both modes (`docs/conformance.md`).
+The table is reproducible with `ONEMODEL_ML_REPORT=<file>` set while running `MlOracleTests`. The largest errors are the PROBIT groups (ONNX Runtime's approximation); the rest are float32 rounding or zero, and every label, string and key order is equal. The two backend cases `test_ai_onnx_ml_tree_ensemble_set_membership` and `_single_tree` pass in both modes (`docs/conformance.md`); the pinned backend data and the onnx 1.23.2 case generator have no case for `ZipMap`.

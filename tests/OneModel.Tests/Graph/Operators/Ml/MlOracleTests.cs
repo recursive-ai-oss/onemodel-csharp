@@ -20,11 +20,14 @@ namespace RecursiveAI.OneModel.Tests.Graph.Operators.Ml;
 /// </summary>
 public class MlOracleTests
 {
-    private sealed record Tens(DType Type, int[] Shape, byte[] Data);
+    // One output of a case: a numeric tensor, a tensor of strings, or the sequence of maps ZipMap makes.
+    private sealed record Tens(DType Type, int[] Shape, byte[] Data, string[]? Strings = null, MapWant? Maps = null);
+
+    private sealed record MapWant(bool StringKeys, int Rows, string[] StringKeysList, long[] IntKeys, double[] Values);
 
     private sealed record Case(string Name, double Tol, byte[] Model, Tens Input, Tens[] Outputs);
 
-    private static string TestDataFile([CallerFilePath] string file = "")
+    private static string TestDataFile(string name, [CallerFilePath] string file = "")
     {
         string? dir = Path.GetDirectoryName(file);
         while (dir is not null && !File.Exists(Path.Combine(dir, "global.json")))
@@ -32,7 +35,7 @@ public class MlOracleTests
             dir = Path.GetDirectoryName(dir);
         }
 
-        return Path.Combine(dir ?? throw new InvalidOperationException("global.json not found"), "testdata", "ops-ml", "cases.json.gz");
+        return Path.Combine(dir ?? throw new InvalidOperationException("global.json not found"), "testdata", "ops-ml", name);
     }
 
     private static DType ParseType(string s) => s switch
@@ -41,14 +44,45 @@ public class MlOracleTests
         _ => throw new InvalidOperationException("type " + s),
     };
 
-    private static Tens ReadTensor(JsonElement e) => new(
-        ParseType(e.GetProperty("dtype").GetString()!),
-        e.GetProperty("shape").EnumerateArray().Select(d => d.GetInt32()).ToArray(),
-        Convert.FromBase64String(e.GetProperty("data").GetString()!));
+    private static Tens ReadTensor(JsonElement e)
+    {
+        string type = e.GetProperty("dtype").GetString()!;
+        if (type == "str")
+        {
+            return new Tens(DType.U8, e.GetProperty("shape").EnumerateArray().Select(d => d.GetInt32()).ToArray(), [],
+                Strings: e.GetProperty("strings").EnumerateArray().Select(v => v.GetString()!).ToArray());
+        }
+
+        if (type == "maps")
+        {
+            bool str = e.GetProperty("keyType").GetString() == "str";
+            JsonElement keys = e.GetProperty("keys");
+            return new Tens(DType.U8, [], [], Maps: new MapWant(str, e.GetProperty("rows").GetInt32(),
+                str ? keys.EnumerateArray().Select(v => v.GetString()!).ToArray() : [],
+                str ? [] : keys.EnumerateArray().Select(v => v.GetInt64()).ToArray(),
+                e.GetProperty("values").EnumerateArray().Select(v => v.GetDouble()).ToArray()));
+        }
+
+        return new Tens(ParseType(type), e.GetProperty("shape").EnumerateArray().Select(d => d.GetInt32()).ToArray(),
+            Convert.FromBase64String(e.GetProperty("data").GetString()!));
+    }
+
+    private static readonly string[] Files = ["cases.json.gz", "default-exports.json.gz"];
 
     private static List<Case> Load()
     {
-        using var gz = new GZipStream(File.OpenRead(TestDataFile()), CompressionMode.Decompress);
+        var all = new List<Case>();
+        foreach (string f in Files)
+        {
+            all.AddRange(Load(f));
+        }
+
+        return all;
+    }
+
+    private static List<Case> Load(string file)
+    {
+        using var gz = new GZipStream(File.OpenRead(TestDataFile(file)), CompressionMode.Decompress);
         using JsonDocument doc = JsonDocument.Parse(gz);
         var list = new List<Case>();
         foreach (JsonElement c in doc.RootElement.GetProperty("cases").EnumerateArray())
@@ -69,6 +103,60 @@ public class MlOracleTests
 
     private static string? Compare(Tens want, Tensor got, double tol)
     {
+        if (want.Strings is not null)
+        {
+            if (!ModelValues.IsStrings(got))
+            {
+                return "not a string tensor";
+            }
+
+            string[] gs = ModelValues.ReadStrings(got, out Shape sh);
+            return !sh.Equals(Shape.Create(want.Shape)) ? $"shape {sh}" : gs.AsSpan().SequenceEqual(want.Strings) ? null : "strings differ";
+        }
+
+        if (want.Maps is { } m)
+        {
+            if (!ModelValues.IsMaps(got))
+            {
+                return "not a sequence of maps";
+            }
+
+            IReadOnlyList<IReadOnlyDictionary<string, float>>? sm = m.StringKeys ? ModelValues.ReadStringMaps(got) : null;
+            IReadOnlyList<IReadOnlyDictionary<long, float>>? im = m.StringKeys ? null : ModelValues.ReadInt64Maps(got);
+            int n = sm?.Count ?? im!.Count, k = m.StringKeys ? m.StringKeysList.Length : m.IntKeys.Length;
+            if (n != m.Rows)
+            {
+                return $"{n} maps, oracle {m.Rows}";
+            }
+
+            double mapScale = 0;
+            foreach (double v in m.Values)
+            {
+                mapScale = Math.Max(mapScale, Math.Abs(v));
+            }
+
+            for (int r = 0; r < n; r++)
+            {
+                string[] gotKeys = m.StringKeys ? sm![r].Keys.ToArray() : im![r].Keys.Select(x => x.ToString(System.Globalization.CultureInfo.InvariantCulture)).ToArray();
+                string[] wantKeys = m.StringKeys ? m.StringKeysList : m.IntKeys.Select(x => x.ToString(System.Globalization.CultureInfo.InvariantCulture)).ToArray();
+                if (!gotKeys.AsSpan().SequenceEqual(wantKeys))
+                {
+                    return $"row {r}: keys [{string.Join(',', gotKeys)}] differ from [{string.Join(',', wantKeys)}] (order matters)";
+                }
+
+                for (int j = 0; j < k; j++)
+                {
+                    double gv = m.StringKeys ? sm![r][m.StringKeysList[j]] : im![r][m.IntKeys[j]], wv = m.Values[(r * k) + j];
+                    if (Math.Abs(gv - wv) > tol * Math.Max(mapScale, 1e-3))
+                    {
+                        return $"row {r} key {wantKeys[j]}: got {gv:R}, oracle {wv:R}";
+                    }
+                }
+            }
+
+            return null;
+        }
+
         if (got.DType != want.Type)
         {
             return $"type {got.DType}, oracle {want.Type}";
@@ -220,6 +308,28 @@ public class MlOracleTests
     /// With ONEMODEL_ML_REPORT set to a file name, writes the largest absolute and scaled error of every case group against the
     /// oracle (fast mode, default kernel path, one thread) as a markdown table. Does nothing otherwise.
     /// </summary>
+    private static string GroupOf(string name)
+    {
+        string[] p = name.Split('_');
+        string group = p.Length > 1 ? p[0] + "_" + p[1] : p[0];
+        if (p.Length > 2 && p[1] == "default")
+        {
+            group += "_" + p[2];
+            if (name.Contains("Classifier", StringComparison.Ordinal))
+            {
+                group += (name.Contains("_str", StringComparison.Ordinal) ? " string labels" : " int labels") +
+                    (name.Contains("_nozipmap", StringComparison.Ordinal) ? ", no ZipMap" : name.Contains("XGB", StringComparison.Ordinal) ? "" : ", ZipMap");
+            }
+        }
+
+        if (name.Contains("PROBIT", StringComparison.OrdinalIgnoreCase))
+        {
+            group += " (PROBIT)";
+        }
+
+        return group;
+    }
+
     [Fact]
     public void WritesTheErrorTableWhenAsked()
     {
@@ -232,27 +342,41 @@ public class MlOracleTests
         var groups = new SortedDictionary<string, (int Cases, double Abs, double Scaled, int LabelDiffs)>(StringComparer.Ordinal);
         foreach (Case c in Load())
         {
-            string[] parts = c.Name.Split('_');
-            string group = parts.Length > 1 ? parts[0] + "_" + parts[1] : parts[0];
-            if (c.Name.Contains("PROBIT", StringComparison.OrdinalIgnoreCase))
-            {
-                group += " (PROBIT)";
-            }
-
+            string group = GroupOf(c.Name);
             Tensor[] got = RunOne(c, ArithmeticMode.Fast, KernelPath.Scalar, 1);
             try
             {
                 (int n, double abs, double scaled, int labels) = groups.GetValueOrDefault(group);
                 for (int o = 0; o < got.Length; o++)
                 {
-                    byte[] gb = TensorTestHelpers.BytesOf(got[o]);
-                    if (!TensorTestHelpers.IsFloat(c.Outputs[o].Type))
+                    Tens want = c.Outputs[o];
+                    if (want.Strings is not null)
                     {
-                        labels += gb.AsSpan().SequenceEqual(c.Outputs[o].Data) ? 0 : 1;
+                        labels += Compare(want, got[o], 0) is null ? 0 : 1;
                         continue;
                     }
 
-                    double[] g = TensorTestHelpers.Doubles(c.Outputs[o].Type, gb), w = TensorTestHelpers.Doubles(c.Outputs[o].Type, c.Outputs[o].Data);
+                    double[] g, w;
+                    if (want.Maps is { } mw)
+                    {
+                        // The scores of every map in row order, next to the oracle's; keys are compared by Compare.
+                        labels += Compare(want, got[o], 1e9) is null ? 0 : 1;
+                        ReadOnlySpan<byte> b = got[o].Data<byte>();
+                        MapLayout l = PackedStrings.ParseMaps(b);
+                        g = PackedStrings.ReadValues(b, l).Select(v => (double)v).ToArray();
+                        w = mw.Values;
+                    }
+                    else if (!TensorTestHelpers.IsFloat(want.Type))
+                    {
+                        labels += TensorTestHelpers.BytesOf(got[o]).AsSpan().SequenceEqual(want.Data) ? 0 : 1;
+                        continue;
+                    }
+                    else
+                    {
+                        g = TensorTestHelpers.Doubles(want.Type, TensorTestHelpers.BytesOf(got[o]));
+                        w = TensorTestHelpers.Doubles(want.Type, want.Data);
+                    }
+
                     double scale = w.Where(double.IsFinite).Select(Math.Abs).DefaultIfEmpty(0).Max(), worst = 0;
                     for (int i = 0; i < w.Length; i++)
                     {
@@ -335,6 +459,100 @@ public class MlOracleTests
         Assert.Contains("2 outputs", e.Message, StringComparison.Ordinal);
         e = Assert.Throws<SessionException>(() => m.Run<float, float>(x, c.Input.Shape, "nope"));
         Assert.Contains("'nope'", e.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Every classifier export with default options (ZipMap on where the exporter writes it, string labels where the labels are strings)
+    /// through Model.Load and the typed accessor for each output's kind: labels equal, probabilities within the case tolerance, map keys
+    /// in the model's class order.
+    /// </summary>
+    [Fact]
+    public void EveryDefaultExportIsReadableThroughTheHappyPath()
+    {
+        var failures = new List<string>();
+        int checkedCases = 0;
+        foreach (Case c in Load("default-exports.json.gz").Where(x => x.Name.Contains("Classifier", StringComparison.Ordinal)))
+        {
+            using Model m = Model.Load(new MemoryStream(c.Model));
+            float[] x = TensorTestHelpers.Doubles(c.Input.Type, c.Input.Data).Select(v => (float)v).ToArray();
+            for (int o = 0; o < c.Outputs.Length; o++)
+            {
+                TensorInfo info = m.Session.Outputs[o];
+                Tens want = c.Outputs[o];
+                string? why = null;
+                switch (info.Kind)
+                {
+                    case TensorInfoKind.StringTensor:
+                        why = m.RunStrings<float>(x, c.Input.Shape, info.Name).AsSpan().SequenceEqual(want.Strings) ? null : "strings differ";
+                        break;
+                    case TensorInfoKind.SequenceOfMaps when want.Maps!.StringKeys:
+                    {
+                        IReadOnlyList<IReadOnlyDictionary<string, float>> maps = m.RunStringMaps<float>(x, c.Input.Shape, info.Name);
+                        why = MapsDiffer(maps.Select(d => (IReadOnlyList<string>)d.Keys.ToArray()), maps.Select(d => d.Values.ToArray()), want.Maps.StringKeysList, want.Maps, c.Tol);
+                        break;
+                    }
+
+                    case TensorInfoKind.SequenceOfMaps:
+                    {
+                        IReadOnlyList<IReadOnlyDictionary<long, float>> maps = m.RunInt64Maps<float>(x, c.Input.Shape, info.Name);
+                        string[] keys = want.Maps!.IntKeys.Select(k => k.ToString(System.Globalization.CultureInfo.InvariantCulture)).ToArray();
+                        why = MapsDiffer(maps.Select(d => (IReadOnlyList<string>)d.Keys.Select(k => k.ToString(System.Globalization.CultureInfo.InvariantCulture)).ToArray()), maps.Select(d => d.Values.ToArray()), keys, want.Maps, c.Tol);
+                        break;
+                    }
+
+                    default:
+                        if (want.Type == DType.I64)
+                        {
+                            why = MemoryMarshal.AsBytes<long>(m.Run<float, long>(x, c.Input.Shape, info.Name)).SequenceEqual(want.Data) ? null : "labels differ";
+                        }
+                        else
+                        {
+                            double[] w = TensorTestHelpers.Doubles(DType.F32, want.Data);
+                            float[] g = m.Run<float, float>(x, c.Input.Shape, info.Name);
+                            double scale = w.Max(Math.Abs);
+                            why = g.Length == w.Length && g.Zip(w).All(p => Math.Abs(p.First - p.Second) <= c.Tol * Math.Max(scale, 1e-3)) ? null : "probabilities differ";
+                        }
+
+                        break;
+                }
+
+                if (why is not null)
+                {
+                    failures.Add($"{c.Name} output {o} ({info.Kind}): {why}");
+                }
+            }
+
+            checkedCases++;
+        }
+
+        Assert.True(checkedCases > 40, $"only {checkedCases} classifier cases");
+        Assert.True(failures.Count == 0, string.Join("\n", failures.Take(30)));
+    }
+
+    private static string? MapsDiffer(IEnumerable<IReadOnlyList<string>> gotKeys, IEnumerable<float[]> gotValues, string[] wantKeysAsText, MapWant want, double tol)
+    {
+        string[] wantKeys = want.StringKeys ? want.StringKeysList : wantKeysAsText;
+        double scale = want.Values.Max(Math.Abs);
+        int row = 0;
+        foreach ((IReadOnlyList<string> keys, float[] values) in gotKeys.Zip(gotValues))
+        {
+            if (!keys.SequenceEqual(wantKeys))
+            {
+                return $"row {row}: keys differ";
+            }
+
+            for (int j = 0; j < values.Length; j++)
+            {
+                if (Math.Abs(values[j] - want.Values[(row * values.Length) + j]) > tol * Math.Max(scale, 1e-3))
+                {
+                    return $"row {row} key {wantKeys[j]}: {values[j]} vs {want.Values[(row * values.Length) + j]}";
+                }
+            }
+
+            row++;
+        }
+
+        return row == want.Rows ? null : $"{row} rows, oracle {want.Rows}";
     }
 
     /// <summary>Steady-state runs on caller-owned buffers allocate nothing, on one thread and on several.</summary>

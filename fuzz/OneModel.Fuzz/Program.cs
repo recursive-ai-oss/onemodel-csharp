@@ -40,6 +40,9 @@ internal static class Program
             case "checkpoint":
                 Fuzzer.LibFuzzer.Run(static input => FuzzCheckpoint(input));
                 break;
+            case "values":
+                Fuzzer.LibFuzzer.Run(static input => FuzzValues(input));
+                break;
             case "seed-checkpoint":
                 // Writes valid checkpoints of every fuzz configuration into the directory args[1], as corpus seeds.
                 Directory.CreateDirectory(args[1]);
@@ -59,7 +62,7 @@ internal static class Program
 
                 break;
             default:
-                Console.Error.WriteLine("unknown target '" + target + "'; use onnx, tensor, format or checkpoint");
+                Console.Error.WriteLine("unknown target '" + target + "'; use onnx, tensor, format, checkpoint or values");
                 Environment.ExitCode = 2;
                 break;
         }
@@ -238,6 +241,47 @@ internal static class Program
         catch (ModelFormatException)
         {
             // Rejecting bad input is the expected outcome.
+        }
+    }
+
+    // The readers of string tensors and sequences of maps (ModelValues) take bytes a caller can hand over: the first input byte picks the
+    // kind and the rest is the body behind the header, so the fuzzer works on the part that is parsed. Rejecting is FormatException or
+    // ArgumentException; anything else is a finding.
+    private static void FuzzValues(ReadOnlySpan<byte> input)
+    {
+        if (input.Length == 0)
+        {
+            return;
+        }
+
+        byte[] bytes = new byte[4 + 1 + input.Length - 1];
+        "OMV1"u8.CopyTo(bytes);
+        bytes[4] = (byte)(4 + (input[0] & 1));
+        input.Slice(1).CopyTo(bytes.AsSpan(5));
+        using Tensor t = Tensor.FromSpan<byte>(bytes, Shape.Create(bytes.Length));
+        try
+        {
+            if (bytes[4] == 4)
+            {
+                ModelValues.ReadStrings(t, out _);
+            }
+            else
+            {
+                try
+                {
+                    ModelValues.ReadInt64Maps(t);
+                }
+                catch (ArgumentException)
+                {
+                    ModelValues.ReadStringMaps(t);
+                }
+            }
+        }
+        catch (FormatException)
+        {
+        }
+        catch (ArgumentException)
+        {
         }
     }
 

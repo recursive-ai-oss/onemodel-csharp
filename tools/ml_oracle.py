@@ -19,6 +19,7 @@ import base64
 import gzip
 import json
 import os
+import struct
 import sys
 import warnings
 
@@ -43,6 +44,21 @@ def tensor(a):
     a = np.asarray(a, order="C")
     dt = [k for k, v in NP.items() if np.dtype(v[0]) == a.dtype][0]
     return {"dtype": dt, "shape": list(a.shape), "data": base64.b64encode(a.astype(a.dtype.newbyteorder("<")).tobytes()).decode()}
+
+
+def encode_output(o):
+    """A tensor, a tensor of strings, or the list of dicts ZipMap gives; the maps share their keys, in ONNX Runtime's order."""
+    if isinstance(o, list):
+        keys = list(o[0].keys()) if o else []
+        for d in o:
+            assert list(d.keys()) == keys, "the maps of one output must have the same keys in the same order"
+        kt = "str" if keys and isinstance(keys[0], str) else "i64"
+        return {"dtype": "maps", "keyType": kt, "rows": len(o), "keys": [k if kt == "str" else int(k) for k in keys],
+                "values": [float(d[k]) for d in o for k in keys]}
+    o = np.asarray(o)
+    if o.dtype.kind in "OU":
+        return {"dtype": "str", "shape": list(o.shape), "strings": [str(v) for v in o.reshape(-1)]}
+    return tensor(o)
 
 
 def ort_run(model, x):
@@ -76,7 +92,7 @@ def add(name, model, x, tol=1e-6, source="hand-built", notes="", oracle_model=No
         add(name + "_ml3", m3, x, tol, source, notes, oracle_model=m3)
     cases.append({
         "name": name, "source": source, "mlOpset": ml[0] if ml else 0, "tol": tol, "notes": notes,
-        "model": base64.b64encode(model.SerializeToString()).decode(), "inputs": [tensor(x)], "outputs": [tensor(o) for o in outs],
+        "model": base64.b64encode(model.SerializeToString()).decode(), "inputs": [tensor(x)], "outputs": [encode_output(o) for o in outs],
     })
     return True
 
@@ -258,6 +274,111 @@ def exporters():
             add(f"onnxmltools_{name}_nonan", onx, xin_clean, 1e-5, source=src)
     except Exception as e:
         print(f"skip lightgbm cases: {e}", file=sys.stderr)
+
+
+# ---- exports with the exporters' default options ---------------------------------------------------------------------------
+# What a user gets without passing options: skl2onnx and onnxmltools' LightGBM converter end a classifier in ZipMap, and a classifier
+# trained on string labels has string class labels. Each model is also exported with ZipMap off. ONNX Runtime's outputs (labels,
+# probabilities or the maps with their key order) are the reference.
+
+def default_exports():
+    import sklearn
+    import skl2onnx
+    from sklearn.ensemble import (ExtraTreesClassifier, ExtraTreesRegressor, GradientBoostingClassifier, GradientBoostingRegressor,
+                                  HistGradientBoostingClassifier, HistGradientBoostingRegressor, RandomForestClassifier, RandomForestRegressor)
+    from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor
+    X = rng.normal(size=(300, 6)).astype(np.float32)
+    X[:, 3] = np.round(X[:, 3] * 2) / 2
+    ybin = ((X[:, 0] + X[:, 1] * X[:, 2]) > 0.2).astype(int)
+    ymul = (X[:, 0] > 0.4).astype(int) + (X[:, 1] > 0.1).astype(int)
+    yreg = (X[:, 0] * 2 - X[:, 1] + 0.3 * X[:, 2] * X[:, 3]).astype(np.float32)
+    names = np.array(["setosa", "versicolor", "virginica"])
+    xin = inputs(40, 6)
+    xclean = inputs(40, 6, nan=0.0)
+    src = f"skl2onnx {skl2onnx.__version__}, scikit-learn {sklearn.__version__}"
+    # skl2onnx 1.20 hands booleans to an integer-list attribute when it converts HistGradientBoosting*; the same models with the
+    # booleans as 0/1 are what it means to write, so the conversion runs with a wrapper that does that.
+    orig_make_attribute = onnx.helper.make_attribute
+
+    def make_attribute(key, value, *a, **kw):
+        if isinstance(value, (list, tuple)) and any(isinstance(v, (bool, np.bool_)) for v in value):
+            value = [int(b) for b in value]
+        return orig_make_attribute(key, value, *a, **kw)
+
+    clf = [("DecisionTreeClassifier", lambda: DecisionTreeClassifier(max_depth=4, random_state=1)),
+           ("RandomForestClassifier", lambda: RandomForestClassifier(n_estimators=6, max_depth=4, random_state=1)),
+           ("ExtraTreesClassifier", lambda: ExtraTreesClassifier(n_estimators=6, max_depth=4, random_state=1)),
+           ("GradientBoostingClassifier", lambda: GradientBoostingClassifier(n_estimators=5, max_depth=3, random_state=1)),
+           ("HistGradientBoostingClassifier", lambda: HistGradientBoostingClassifier(max_iter=6, max_depth=3, random_state=1))]
+    reg = [("DecisionTreeRegressor", lambda: DecisionTreeRegressor(max_depth=4, random_state=1)),
+           ("RandomForestRegressor", lambda: RandomForestRegressor(n_estimators=6, max_depth=4, random_state=1)),
+           ("ExtraTreesRegressor", lambda: ExtraTreesRegressor(n_estimators=6, max_depth=4, random_state=1)),
+           ("GradientBoostingRegressor", lambda: GradientBoostingRegressor(n_estimators=5, max_depth=3, random_state=1)),
+           ("HistGradientBoostingRegressor", lambda: HistGradientBoostingRegressor(max_iter=6, max_depth=3, random_state=1))]
+    Xtrain = np.nan_to_num(X)
+
+    def convert(m, zipmap):
+        options = {id(m): {"zipmap": False}} if (not zipmap and hasattr(m, "predict_proba")) else None
+        onnx.helper.make_attribute = make_attribute
+        try:
+            return skl2onnx.to_onnx(m, Xtrain[:1], options=options, target_opset={"": 17, "ai.onnx.ml": 1})
+        finally:
+            onnx.helper.make_attribute = orig_make_attribute
+
+    for name, make in clf:
+        for kind, y in (("binary", ybin), ("multi", ymul)):
+            for lab in ("int", "str"):
+                yy = y if lab == "int" else names[y]
+                m = make().fit(Xtrain, yy)
+                for zipmap in (True, False):
+                    tag = f"skl2onnx_default_{name}_{kind}_{lab}{'' if zipmap else '_nozipmap'}"
+                    try:
+                        onx = convert(m, zipmap)
+                    except Exception as e:
+                        print(f"skip {tag}: {str(e).splitlines()[0][:100]}", file=sys.stderr)
+                        continue
+                    add(tag, onx, xin, 1e-5, source=src)
+                    add(tag + "_nonan", onx, xclean, 1e-5, source=src)
+    for name, make in reg:
+        m = make().fit(Xtrain, yreg)
+        tag = f"skl2onnx_default_{name}"
+        try:
+            onx = convert(m, True)
+        except Exception as e:
+            print(f"skip {tag}: {str(e).splitlines()[0][:100]}", file=sys.stderr)
+            continue
+        add(tag, onx, xin, 1e-5, source=src)
+
+    try:
+        import lightgbm as lgb
+        import onnxmltools
+        import xgboost as xgb
+        from onnxmltools import convert_lightgbm, convert_xgboost
+        from onnxmltools.convert.common.data_types import FloatTensorType
+        srcl = f"onnxmltools {onnxmltools.__version__}, lightgbm {lgb.__version__}"
+        srcx = f"onnxmltools {onnxmltools.__version__}, xgboost {xgb.__version__}"
+        for kind, y in (("binary", ybin), ("multi", ymul)):
+            for lab in ("int", "str"):
+                yy = y if lab == "int" else names[y]
+                m = lgb.LGBMClassifier(n_estimators=6, num_leaves=6, verbose=-1, random_state=1).fit(X, yy)
+                for zipmap in (True, False):
+                    tag = f"onnxmltools_default_LGBMClassifier_{kind}_{lab}{'' if zipmap else '_nozipmap'}"
+                    kw = {} if zipmap else {"zipmap": False}
+                    onx = convert_lightgbm(m, initial_types=[("input", FloatTensorType([None, 6]))], target_opset=15, **kw)
+                    add(tag, onx, xin, 1e-5, source=srcl)
+                    add(tag + "_nonan", onx, xclean, 1e-5, source=srcl)
+            # XGBoost's scikit-learn wrapper wants integer classes, and its converter writes no ZipMap
+            m = xgb.XGBClassifier(n_estimators=6, max_depth=3, random_state=1).fit(X, y)
+            onx = convert_xgboost(m, initial_types=[("input", FloatTensorType([None, 6]))], target_opset=15)
+            add(f"onnxmltools_default_XGBClassifier_{kind}_int", onx, xin, 1e-5, source=srcx)
+        for name, m in [("LGBMRegressor", lgb.LGBMRegressor(n_estimators=6, num_leaves=6, verbose=-1, random_state=1)),
+                        ("XGBRegressor", xgb.XGBRegressor(n_estimators=6, max_depth=3, random_state=1))]:
+            m.fit(X, yreg)
+            conv = convert_lightgbm if name.startswith("LGBM") else convert_xgboost
+            add(f"onnxmltools_default_{name}", conv(m, initial_types=[("input", FloatTensorType([None, 6]))], target_opset=15), xin, 1e-5,
+                source=srcl if name.startswith("LGBM") else srcx)
+    except Exception as e:
+        print(f"skip onnxmltools default cases: {e}", file=sys.stderr)
 
 
 # ---- hand-built cases ------------------------------------------------------------------------------------------------------
@@ -450,17 +571,44 @@ def v5_cases():
     add("v5_set_membership", v5_model(tr, TensorProto.FLOAT, 4, members=[1.2, 3.7, 8, 9, np.nan, 12, 7, np.nan], xshape=(None, 1)), x, 0.0)
 
 
+def write_smoke(out):
+    """Two small models with their ONNX Runtime outputs for the NativeAOT and browser smoke apps (tests/AotSmoke, tests/WasmSmoke)."""
+    by_name = {c["name"]: c for c in cases}
+    for name, stem in (("onnxmltools_XGBClassifier_multi_nonan", "xgb_classifier"), ("skl2onnx_default_RandomForestClassifier_multi_str_nonan", "rf_string_zipmap")):
+        c = by_name[name]
+        raw = base64.b64decode(c["inputs"][0]["data"])
+        doc = {"shape": c["inputs"][0]["shape"], "input": list(struct.unpack("<%df" % (len(raw) // 4), raw)), "note": f"{c['source']}; synthetic data; outputs from ONNX Runtime {ort.__version__}"}
+        o0, o1 = c["outputs"]
+        if o0["dtype"] == "str":
+            doc["labels"] = o0["strings"]
+        else:
+            r0 = base64.b64decode(o0["data"])
+            doc["labels"] = list(struct.unpack("<%dq" % (len(r0) // 8), r0))
+        if o1["dtype"] == "maps":
+            doc["keys"], doc["probabilities"] = o1["keys"], o1["values"]
+        else:
+            r1 = base64.b64decode(o1["data"])
+            doc["probabilities"] = list(struct.unpack("<%df" % (len(r1) // 4), r1))
+        with open(os.path.join(out, stem + ".onnx"), "wb") as f:
+            f.write(base64.b64decode(c["model"]))
+        with open(os.path.join(out, stem + ".json"), "w") as f:
+            json.dump(doc, f)
+
+
 def main():
     out = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "testdata", "ops-ml")
     os.makedirs(out, exist_ok=True)
     exporters()
     legacy_cases()
     v5_cases()
-    doc = {"oracle": versions, "cases": cases}
-    path = os.path.join(out, "cases.json.gz")
-    with gzip.GzipFile(path, "wb", mtime=0) as f:
-        f.write(json.dumps(doc, separators=(",", ":")).encode())
-    print(f"{len(cases)} cases, {os.path.getsize(path)} bytes -> {path}; {versions}")
+    first = len(cases)
+    default_exports()
+    write_smoke(out)
+    for file, part in ("cases.json.gz", cases[:first]), ("default-exports.json.gz", cases[first:]):
+        path = os.path.join(out, file)
+        with gzip.GzipFile(path, "wb", mtime=0) as f:
+            f.write(json.dumps({"oracle": versions, "cases": part}, separators=(",", ":")).encode())
+        print(f"{len(part)} cases, {os.path.getsize(path)} bytes -> {path}; {versions}")
 
 
 if __name__ == "__main__":

@@ -7,8 +7,8 @@ namespace RecursiveAI.OneModel.Tests.Graph.Operators.Ml;
 /// <summary>
 /// The tree-ensemble operators refuse inconsistent or hostile attributes with a typed error when the session is created (or, for a
 /// feature the input is too narrow for, when the first run shapes the node), never with an index or null exception, and without
-/// allocating by the claimed sizes. Also pins the behaviour the oracle cases leave out: the documented classifier forms, string
-/// labels and ZipMap.
+/// allocating by the claimed sizes. Also pins the behaviour the oracle cases leave out: the documented classifier forms. String labels
+/// and ZipMap are in StringAndMapTests.
 /// </summary>
 public class TreeEnsembleErrorTests
 {
@@ -359,30 +359,6 @@ public class TreeEnsembleErrorTests
         Tensor[] outs = [default];
         SessionException e = Assert.Throws<SessionException>(() => s.Run(["X"], [x], ["Y"], outs));
         Assert.Contains("match", e.Message, StringComparison.Ordinal);
-    }
-
-    // ---- what is not supported, said clearly ------------------------------------------------------------------------------
-
-    [Fact]
-    public void StringClassLabelsAreRefusedWithAdvice()
-    {
-        Dictionary<string, object> c = ClassifierAttributes();
-        c.Remove("classlabels_int64s");
-        c["classlabels_strings"] = new[] { "no", "yes" };
-        SessionException e = Refuses("TreeEnsembleClassifier", c, "string class labels");
-        Assert.Equal(SessionErrorKind.Unsupported, e.Kind);
-        Assert.Contains("integer labels", e.Message, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void ZipMapIsRefusedWithAdviceNamingTheExporterOptions()
-    {
-        byte[] model = new ModelBuilder().ExtraOpset(Ml, 1).Input("X", 1, "N", 2).Output("Y", 1, "N", 2)
-            .DomainNode(Ml, "ZipMap", ["X"], ["Y"], ("classlabels_int64s", new long[] { 0, 1 })).Build();
-        SessionException e = Assert.Throws<SessionException>(() => Create(model).Dispose());
-        Assert.Equal(SessionErrorKind.Unsupported, e.Kind);
-        Assert.Contains("ZipMap", e.Message, StringComparison.Ordinal);
-        Assert.Contains("zipmap", e.Message, StringComparison.Ordinal);
     }
 
     // ---- documented behaviour that ONNX Runtime does not settle (docs/ops-ml.md) ----------------------------------------------

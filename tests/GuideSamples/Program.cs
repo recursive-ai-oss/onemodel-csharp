@@ -24,6 +24,7 @@ try
     TrainingGuide.TrainAndResume(work);
     TrainingGuide.Trace(work);
     TrainingGuide.FineTuneImported(Path.GetFullPath(Path.Combine(graphs, "..", "finetune", "mini_bert.onnx")), work);
+    TreeGuide.Classifiers(Path.GetFullPath(Path.Combine(graphs, "..", "ops-ml", "rf_string_zipmap.onnx")), Path.GetFullPath(Path.Combine(graphs, "..", "ops-ml", "xgb_classifier.onnx")));
     MigrationGuide.FromOnnxRuntime(model);
     MigrationGuide.FromTorchSharp();
     Console.WriteLine("guide samples ok");

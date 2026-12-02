@@ -24,14 +24,8 @@ internal static class TreeEnsembleOps
         new("TreeEnsembleRegressor", 1, int.MaxValue, static n => new TreeRegressorKernel(n), Domain),
         new("TreeEnsembleClassifier", 1, int.MaxValue, static n => new TreeClassifierKernel(n), Domain),
         new("TreeEnsemble", 5, int.MaxValue, static n => new TreeEnsembleKernel(n), Domain),
-        new("ZipMap", 1, int.MaxValue, static n => throw ZipMapUnsupported(n), Domain),
+        new("ZipMap", 1, int.MaxValue, static n => new ZipMapKernel(n), Domain),
     ];
-
-    private static SessionException ZipMapUnsupported(NodeInfo node) => node.Unsupported(
-        "ZipMap turns a classifier's probabilities into a sequence of maps, and this runtime has no map value type. Export the model " +
-        "without it and read the probability tensor instead: for scikit-learn use skl2onnx's option {'zipmap': False} " +
-        "(to_onnx(model, X, options={id(model): {'zipmap': False}})), for LightGBM through onnxmltools pass zipmap=False to " +
-        "convert_lightgbm; XGBoost classifiers exported with onnxmltools have no ZipMap.");
 }
 
 /// <summary>Per-thread scratch rows for the tree kernels; grown on first use and then reused, so steady-state runs allocate nothing.</summary>
@@ -335,46 +329,76 @@ internal sealed class TreeClassifierKernel : TreeKernelBase
     private readonly double[] _base;
     private readonly long[] _labels;
 
+    // Set when the labels are strings: the class index is computed as for integer labels, and the label output (a packed string
+    // tensor, whose size depends on which labels win) is built by Run once every row is classified.
+    private readonly ReadOnlyMemory<byte>[]? _stringLabels;
+    private readonly string _describe;
+
     // The two-class layouts the common exporters write: every vote for class 0 (one score per leaf) is the "binary" form; every vote
     // for class 1 is the "second class only" form. See docs/ops-ml.md.
     private readonly bool _binary;
     private readonly bool _onlySecond;
 
     public TreeClassifierKernel(NodeInfo node)
-        : base(Build(node, out PostTransform post, out double[] baseValues, out long[] labels))
+        : base(Build(node, out PostTransform post, out double[] baseValues, out long[] labels, out ReadOnlyMemory<byte>[]? stringLabels))
     {
         _post = post;
         _base = baseValues;
         _labels = labels;
+        _stringLabels = stringLabels;
+        _describe = node.Describe();
         int c = labels.Length;
         _binary = c == 2 && Model.TargetVoted[0] && !Model.TargetVoted[1];
         _onlySecond = c == 2 && !Model.TargetVoted[0] && Model.TargetVoted[1];
     }
 
-    private static TreeEnsembleModel Build(NodeInfo node, out PostTransform post, out double[] baseValues, out long[] labels)
+    private static TreeEnsembleModel Build(NodeInfo node, out PostTransform post, out double[] baseValues, out long[] labels,
+        out ReadOnlyMemory<byte>[]? stringLabels)
     {
-        if (node.Has("classlabels_strings"))
+        IrAttr? l = node.Find("classlabels_int64s"), strings = node.Find("classlabels_strings");
+        stringLabels = null;
+        if (l is not null && strings is not null)
         {
-            throw node.Unsupported(
-                "string class labels are not supported: this runtime has no string tensors. Export the classifier with integer labels " +
-                "(for scikit-learn, encode y with LabelEncoder before fitting and map the int64 label output back yourself).");
+            throw node.Error("both 'classlabels_int64s' and 'classlabels_strings' are present; a classifier has one kind of label");
         }
 
-        IrAttr? l = node.Find("classlabels_int64s");
-        if (l is null)
+        if (strings is not null)
         {
-            throw node.Error("required attribute 'classlabels_int64s' is missing (classlabels_strings is not supported)");
-        }
+            if (strings.Type != IrAttributeType.Texts)
+            {
+                throw node.Error($"attribute 'classlabels_strings' is {strings.Type}, expected a list of strings");
+            }
 
-        if (l.Type != IrAttributeType.Wholes)
-        {
-            throw node.Error($"attribute 'classlabels_int64s' is {l.Type}, expected a list of integers");
-        }
+            stringLabels = strings.Texts.AsSpan().ToArray();
+            if (stringLabels.Length == 0 || stringLabels.Length > TreeEnsembleModel.MaxTargets)
+            {
+                throw node.Error($"classlabels_strings has {stringLabels.Length} entries; it needs between 1 and {TreeEnsembleModel.MaxTargets}");
+            }
 
-        labels = l.Wholes.AsSpan().ToArray();
-        if (labels.Length == 0 || labels.Length > TreeEnsembleModel.MaxTargets)
+            // The kernel works on class indices; the strings are looked up when the output is written.
+            labels = new long[stringLabels.Length];
+            for (int i = 0; i < labels.Length; i++)
+            {
+                labels[i] = i;
+            }
+        }
+        else
         {
-            throw node.Error($"classlabels_int64s has {labels.Length} entries; it needs between 1 and {TreeEnsembleModel.MaxTargets}");
+            if (l is null)
+            {
+                throw node.Error("one of 'classlabels_int64s' and 'classlabels_strings' is required");
+            }
+
+            if (l.Type != IrAttributeType.Wholes)
+            {
+                throw node.Error($"attribute 'classlabels_int64s' is {l.Type}, expected a list of integers");
+            }
+
+            labels = l.Wholes.AsSpan().ToArray();
+            if (labels.Length == 0 || labels.Length > TreeEnsembleModel.MaxTargets)
+            {
+                throw node.Error($"classlabels_int64s has {labels.Length} entries; it needs between 1 and {TreeEnsembleModel.MaxTargets}");
+            }
         }
 
         post = TreeRegressorKernel.ParsePost(node);
@@ -391,8 +415,18 @@ internal sealed class TreeClassifierKernel : TreeKernelBase
 
     public override bool SupportsExact => _post != PostTransform.Probit;
 
+    // String labels make the size of output 0 depend on which classes win, so the kernel allocates its outputs itself.
+    public override bool OutputsDataDependent => _stringLabels is not null;
+
+    public override bool OutputIsText(int output) => output == 0 && _stringLabels is not null;
+
     public override void Infer(InferContext ctx)
     {
+        if (_stringLabels is not null)
+        {
+            throw new InvalidOperationException("A classifier with string labels is shaped when it runs.");
+        }
+
         CheckInput(ctx, allowIntegers: true, out int rows, out _);
         ctx.SetOutput(0, DType.I64, Shape.Create(rows));
         if (ctx.OutputCount > 1)
@@ -404,19 +438,65 @@ internal sealed class TreeClassifierKernel : TreeKernelBase
     public override void Run(in OpRun run)
     {
         Tensor x = run.Inputs[0];
-        int rows = run.Outputs[0].Shape[0];
+        if (_stringLabels is null)
+        {
+            Dispatch(run, x, run.Outputs[0].Shape[0], run.Outputs[0], run.Outputs.Length > 1 ? run.Outputs[1] : default);
+            return;
+        }
+
+        // The same checks Infer makes for the other form, made here because this kernel is not asked to infer.
+        if (x.DType is not (DType.F32 or DType.F64 or DType.I32 or DType.I64) || x.Rank is not (1 or 2))
+        {
+            throw new SessionException(SessionErrorKind.InvalidInput,
+                $"{_describe}: the input must be a 1-D or 2-D float32, float64, int32 or int64 tensor, not {x.DType} {x.Shape}");
+        }
+
+        int features = x.Shape[x.Rank - 1], rows = x.Rank == 2 ? x.Shape[0] : 1;
+        if (features < Model.FeaturesNeeded)
+        {
+            throw new SessionException(SessionErrorKind.InvalidInput,
+                $"{_describe}: the trees read feature {Model.FeaturesNeeded - 1}, but the input {x.Shape} has only {features} features");
+        }
+
+        Tensor index = run.Scratch(DType.I64, Shape.Create(rows));
+        Tensor scores = run.Outputs.Length > 1 ? run.AllocateOutput(1, DType.F32, Shape.Create(rows, Model.Targets)) : default;
+        Dispatch(run, x, rows, index, scores);
+
+        ReadOnlySpan<long> picked = index.Data<long>();
+        long bytes = 0;
+        foreach (long c in picked)
+        {
+            bytes += _stringLabels[(int)c].Length;
+        }
+
+        Shape shape = Shape.Create(rows);
+        Tensor packed = run.AllocateOutput(0, DType.U8, Shape.Create(PackedStrings.StringTensorSize(shape, bytes)));
+        Span<byte> b = packed.MutableData<byte>();
+        StringLayout layout = PackedStrings.WriteStringHeader(b, shape, (int)bytes);
+        int at = layout.DataAt;
+        for (int r = 0; r < picked.Length; r++)
+        {
+            ReadOnlyMemory<byte> label = _stringLabels[(int)picked[r]];
+            label.Span.CopyTo(b.Slice(at));
+            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(b.Slice(layout.LengthsAt + (4 * r)), label.Length);
+            at += label.Length;
+        }
+    }
+
+    private void Dispatch(in OpRun run, Tensor x, int rows, Tensor labels, Tensor scores)
+    {
         int features = x.Shape[x.Rank - 1];
         switch (x.DType)
         {
-            case DType.F32: Go<float, float>(run, x, rows, features); break;
-            case DType.F64: Go<double, double>(run, x, rows, features); break;
-            case DType.I32: Go<int, float>(run, x, rows, features); break;
-            case DType.I64: Go<long, float>(run, x, rows, features); break;
+            case DType.F32: Go<float, float>(run, x, rows, features, labels, scores); break;
+            case DType.F64: Go<double, double>(run, x, rows, features, labels, scores); break;
+            case DType.I32: Go<int, float>(run, x, rows, features, labels, scores); break;
+            case DType.I64: Go<long, float>(run, x, rows, features, labels, scores); break;
             default: throw new InvalidOperationException($"Element type {x.DType} reached the kernel although inference rejects it.");
         }
     }
 
-    private void Go<TX, TAcc>(in OpRun run, Tensor x, int rows, int features)
+    private void Go<TX, TAcc>(in OpRun run, Tensor x, int rows, int features, Tensor labels, Tensor scores)
         where TX : unmanaged, INumberBase<TX>
         where TAcc : unmanaged, IFloatingPointIeee754<TAcc>
     {
@@ -424,8 +504,8 @@ internal sealed class TreeClassifierKernel : TreeKernelBase
         {
             Kernel = this,
             X = x,
-            Labels = run.Outputs[0],
-            Scores = run.Outputs.Length > 1 ? run.Outputs[1] : default,
+            Labels = labels,
+            Scores = scores,
             Rows = rows,
             Features = features,
         };

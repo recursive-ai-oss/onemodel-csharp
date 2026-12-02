@@ -327,6 +327,7 @@ internal sealed class CompiledGraph : IDisposable
 
         OutputIds = [.. outputIds];
         Outputs = [.. outputInfos];
+        CheckTextValues(all);
 
         // Weights: only those a kept node or an output reads.
         var used = new HashSet<int>();
@@ -358,6 +359,12 @@ internal sealed class CompiledGraph : IDisposable
 
             if (v.Initializer is { } init)
             {
+                if (init.DataType == 8)
+                {
+                    Constants[id] = StringConstant(init);
+                    continue;
+                }
+
                 if (!init.TryGetDType(out _))
                 {
                     throw new SessionException(SessionErrorKind.Unsupported,
@@ -552,6 +559,57 @@ internal sealed class CompiledGraph : IDisposable
         return r;
     }
 
+    // String tensors and sequences of maps are opaque bytes to the plan, so a numeric kernel handed one would read garbage without any
+    // error. Follow them from where they enter (string inputs and initializers, the kernels that make them) and refuse any operator
+    // other than Identity that would receive one.
+    private void CheckTextValues(IrValue[] all)
+    {
+        var text = new HashSet<int>();
+        for (int i = 0; i < InputIds.Length; i++)
+        {
+            if (Inputs[i].Kind is TensorInfoKind.StringTensor or TensorInfoKind.SequenceOfMaps)
+            {
+                text.Add(InputIds[i]);
+            }
+        }
+
+        for (int id = 0; id < all.Length; id++)
+        {
+            if (all[id].Initializer is { DataType: 8 })
+            {
+                text.Add(id);
+            }
+        }
+
+        foreach (CompiledNode n in Nodes)
+        {
+            bool anyText = false;
+            foreach (int id in n.Inputs)
+            {
+                anyText |= id >= 0 && text.Contains(id);
+            }
+
+            if (anyText && !(n.Info.Ir.IsDefaultDomain && n.Info.OpType == "Identity"))
+            {
+                string op = (n.Info.Ir.IsDefaultDomain ? "" : n.Info.Ir.Domain + ".") + n.Info.OpType;
+                throw new SessionException(SessionErrorKind.UnsupportedOperator,
+                    $"{n.Info.Describe()}: this operator cannot take strings or maps (they are only carried through Identity and the tree operators' outputs).",
+                    n.Info.Name, [op]);
+            }
+
+            for (int o = 0; o < n.Outputs.Length; o++)
+            {
+                if (n.Outputs[o] >= 0 && (anyText || n.Kernel.OutputIsText(o)))
+                {
+                    text.Add(n.Outputs[o]);
+                }
+            }
+        }
+    }
+
+    // A string initializer is held as a packed string tensor, which only string-aware kernels read.
+    private static Tensor StringConstant(TensorData init) => PackedStrings.PackStringBytes(init.Strings, Shape.Create(init.Dims.AsSpan()));
+
     private static TensorInfo DescribeValue(IrValue v, string what)
     {
         IrType? t = v.Type;
@@ -568,7 +626,14 @@ internal sealed class CompiledGraph : IDisposable
 
         if (t.Kind is IrTypeKind.Sequence or IrTypeKind.Optional)
         {
-            return new TensorInfo(v.Name, DType.U8, [], false, t.Kind == IrTypeKind.Sequence ? TensorInfoKind.Sequence : TensorInfoKind.Optional);
+            TensorInfoKind kind = t.Kind == IrTypeKind.Optional ? TensorInfoKind.Optional
+                : t.Inner is { Kind: IrTypeKind.Map } ? TensorInfoKind.SequenceOfMaps : TensorInfoKind.Sequence;
+            return new TensorInfo(v.Name, DType.U8, [], false, kind);
+        }
+
+        if (t.Kind == IrTypeKind.Tensor && t.ElemType == 8)
+        {
+            return new TensorInfo(v.Name, DType.U8, [], false, TensorInfoKind.StringTensor);
         }
 
         if (t.Kind != IrTypeKind.Tensor)
