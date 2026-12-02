@@ -11,3 +11,9 @@ torch==2.15.0
 torchvision==0.29.2
 transformers==5.22.0
 numpy==2.5.4
+# Tree-ensemble oracle cases (tools/ml_oracle.py): model exporters, used as black boxes.
+scikit-learn==1.9.1
+skl2onnx==1.20.0
+xgboost==3.4.1
+onnxmltools==1.16.0
+lightgbm==4.7.0

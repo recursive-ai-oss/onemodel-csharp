@@ -216,6 +216,73 @@ public class MlOracleTests
         Assert.True(failures.Count == 0, $"{failures.Count} failures:\n" + string.Join("\n", failures.Take(60)));
     }
 
+    /// <summary>
+    /// With ONEMODEL_ML_REPORT set to a file name, writes the largest absolute and scaled error of every case group against the
+    /// oracle (fast mode, default kernel path, one thread) as a markdown table. Does nothing otherwise.
+    /// </summary>
+    [Fact]
+    public void WritesTheErrorTableWhenAsked()
+    {
+        string? file = Environment.GetEnvironmentVariable("ONEMODEL_ML_REPORT");
+        if (string.IsNullOrEmpty(file))
+        {
+            return;
+        }
+
+        var groups = new SortedDictionary<string, (int Cases, double Abs, double Scaled, int LabelDiffs)>(StringComparer.Ordinal);
+        foreach (Case c in Load())
+        {
+            string[] parts = c.Name.Split('_');
+            string group = parts.Length > 1 ? parts[0] + "_" + parts[1] : parts[0];
+            if (c.Name.Contains("PROBIT", StringComparison.OrdinalIgnoreCase))
+            {
+                group += " (PROBIT)";
+            }
+
+            Tensor[] got = RunOne(c, ArithmeticMode.Fast, KernelPath.Scalar, 1);
+            try
+            {
+                (int n, double abs, double scaled, int labels) = groups.GetValueOrDefault(group);
+                for (int o = 0; o < got.Length; o++)
+                {
+                    byte[] gb = TensorTestHelpers.BytesOf(got[o]);
+                    if (!TensorTestHelpers.IsFloat(c.Outputs[o].Type))
+                    {
+                        labels += gb.AsSpan().SequenceEqual(c.Outputs[o].Data) ? 0 : 1;
+                        continue;
+                    }
+
+                    double[] g = TensorTestHelpers.Doubles(c.Outputs[o].Type, gb), w = TensorTestHelpers.Doubles(c.Outputs[o].Type, c.Outputs[o].Data);
+                    double scale = w.Where(double.IsFinite).Select(Math.Abs).DefaultIfEmpty(0).Max(), worst = 0;
+                    for (int i = 0; i < w.Length; i++)
+                    {
+                        if (double.IsFinite(w[i]) && double.IsFinite(g[i]))
+                        {
+                            worst = Math.Max(worst, Math.Abs(g[i] - w[i]));
+                        }
+                    }
+
+                    abs = Math.Max(abs, worst);
+                    scaled = Math.Max(scaled, worst / Math.Max(scale, 1e-3));
+                }
+
+                groups[group] = (n + 1, abs, scaled, labels);
+            }
+            finally
+            {
+                DisposeAll(got);
+            }
+        }
+
+        var sb = new System.Text.StringBuilder("| Case group | Cases | Max abs error | Max scaled error | Label outputs differing |\n|---|---|---|---|---|\n");
+        foreach (KeyValuePair<string, (int Cases, double Abs, double Scaled, int LabelDiffs)> g in groups)
+        {
+            sb.Append(System.Globalization.CultureInfo.InvariantCulture, $"| {g.Key} | {g.Value.Cases} | {g.Value.Abs:E2} | {g.Value.Scaled:E2} | {g.Value.LabelDiffs} |\n");
+        }
+
+        File.WriteAllText(file, sb.ToString());
+    }
+
     [Fact]
     public void ExactModeRefusesExactlyTheCasesFlaggedNotExact()
     {

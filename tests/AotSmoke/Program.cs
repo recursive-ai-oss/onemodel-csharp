@@ -110,6 +110,30 @@ foreach (ArithmeticMode mode in new[] { ArithmeticMode.Fast, ArithmeticMode.Exac
     }
 }
 
+// A tree-ensemble classifier (ai.onnx.ml) exported by onnxmltools: labels equal and probabilities close to ONNX Runtime's, in both modes.
+using JsonDocument treeDoc = JsonDocument.Parse(Open("xgb_classifier.json"));
+float[] treeInput = [.. treeDoc.RootElement.GetProperty("input").EnumerateArray().Select(e => (float)e.GetDouble())];
+long[] treeLabels = [.. treeDoc.RootElement.GetProperty("labels").EnumerateArray().Select(e => e.GetInt64())];
+float[] treeProbabilities = [.. treeDoc.RootElement.GetProperty("probabilities").EnumerateArray().Select(e => (float)e.GetDouble())];
+int[] treeShape = [.. treeDoc.RootElement.GetProperty("shape").EnumerateArray().Select(e => e.GetInt32())];
+foreach (ArithmeticMode mode in new[] { ArithmeticMode.Fast, ArithmeticMode.Exact })
+{
+    using Model m = Model.Load(Open("xgb_classifier.onnx"), new ModelOptions { Mode = mode });
+    long[] labels = m.Run<float, long>(treeInput, treeShape, m.Session.Outputs[0].Name);
+    float[] probabilities = m.Run<float, float>(treeInput, treeShape, m.Session.Outputs[1].Name);
+    double worst = 0;
+    for (int i = 0; i < probabilities.Length; i++)
+    {
+        worst = Math.Max(worst, Math.Abs(probabilities[i] - treeProbabilities[i]));
+    }
+
+    Console.WriteLine($"{mode}: tree ensemble classifier, labels {(labels.AsSpan().SequenceEqual(treeLabels) ? "equal" : "DIFFER")}, max probability difference {worst:E2}");
+    if (!labels.AsSpan().SequenceEqual(treeLabels) || worst > 1e-5)
+    {
+        return 9;
+    }
+}
+
 // int8: a dynamically quantized MLP and a static QDQ convolution net (made with ONNX Runtime's quantization tool) against ONNX Runtime's
 // output. Integer products are exact, so the only differences are float roundings and the odd 8-bit step; the bound is loose on purpose.
 foreach ((string name, double bound) in new[] { ("int8_dyn", 2e-2), ("int8_qdq", 1e-1) })

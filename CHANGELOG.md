@@ -2,6 +2,17 @@
 
 All notable changes are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- `ai.onnx.ml` tree ensembles: `TreeEnsembleRegressor` and `TreeEnsembleClassifier` (opsets 1 to 3, including the `*_as_tensor` attributes) and `TreeEnsemble` (opset 5, including `BRANCH_MEMBER`), as exported by skl2onnx (scikit-learn) and onnxmltools (XGBoost, LightGBM). All node modes, aggregate functions, base values and post transforms; float32 and float64 inputs. They run in fast and exact mode alike with the same bits on every ISA and thread count; exact mode refuses only PROBIT and the opset 5 post transforms. Checked against ONNX Runtime 1.31.1 on 227 generated cases; the two `tree_ensemble` backend cases now pass. Semantics, limits and the few differences from ONNX Runtime: `docs/ops-ml.md`.
+- `Model.Run<TIn, TOut>(input, shape, outputName)` (and an overload that also returns the output shape): reads one named output of a model with several, such as a classifier's labels and probabilities.
+
+### Known limits
+
+- Classifiers with string labels (`classlabels_strings`) and models with `ZipMap` fail at session creation with a message that says how to export without them (integer labels; `zipmap=False`).
+
 ## [1.3.0] - 2026-11-12
 
 A new package, `RecursiveAI.OneModel.Gpu`, and the options to use it. Additive: no change to the CPU path; inference and training results are unchanged bit for bit.

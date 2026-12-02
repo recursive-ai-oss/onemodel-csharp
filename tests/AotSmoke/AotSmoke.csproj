@@ -25,6 +25,8 @@
     <EmbeddedResource Include="../../testdata/graphs/int8_dyn.json" LogicalName="int8_dyn.json" />
     <EmbeddedResource Include="../../testdata/graphs/int8_qdq.onnx" LogicalName="int8_qdq.onnx" />
     <EmbeddedResource Include="../../testdata/graphs/int8_qdq.json" LogicalName="int8_qdq.json" />
+    <EmbeddedResource Include="../../testdata/ops-ml/xgb_classifier.onnx" LogicalName="xgb_classifier.onnx" />
+    <EmbeddedResource Include="../../testdata/ops-ml/xgb_classifier.json" LogicalName="xgb_classifier.json" />
     <EmbeddedResource Include="../../testdata/finetune/mini_bert.onnx" LogicalName="mini_bert.onnx" />
   </ItemGroup>
 
