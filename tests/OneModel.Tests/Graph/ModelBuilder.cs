@@ -11,6 +11,7 @@ internal sealed class ModelBuilder
     private readonly List<byte[]> _inputs = [];
     private readonly List<byte[]> _outputs = [];
     private readonly int _opset;
+    private readonly List<(string Domain, int Version)> _extraOpsets = [];
 
     public ModelBuilder(int opset = 17)
     {
@@ -61,7 +62,18 @@ internal sealed class ModelBuilder
     }
 
     /// <summary>Adds a node. Attributes are (name, value) pairs where value is long, float, string, long[], float[], string[] or a tensor message from <see cref="TensorValue"/>.</summary>
-    public ModelBuilder Node(string opType, string[] inputs, string[] outputs, params (string Name, object Value)[] attributes)
+    public ModelBuilder Node(string opType, string[] inputs, string[] outputs, params (string Name, object Value)[] attributes) =>
+        DomainNode("", opType, inputs, outputs, attributes);
+
+    /// <summary>Imports another operator set (for example <c>ai.onnx.ml</c>).</summary>
+    public ModelBuilder ExtraOpset(string domain, int version)
+    {
+        _extraOpsets.Add((domain, version));
+        return this;
+    }
+
+    /// <summary>Adds a node of an operator in <paramref name="domain"/>; see <see cref="Node"/>.</summary>
+    public ModelBuilder DomainNode(string domain, string opType, string[] inputs, string[] outputs, params (string Name, object Value)[] attributes)
     {
         var w = new Msg();
         foreach (string i in inputs)
@@ -76,6 +88,10 @@ internal sealed class ModelBuilder
 
         w.String(3, opType + "_" + _nodes.Count);
         w.String(4, opType);
+        if (domain.Length > 0)
+        {
+            w.String(7, domain);
+        }
         foreach ((string name, object value) in attributes)
         {
             var a = new Msg();
@@ -150,6 +166,19 @@ internal sealed class ModelBuilder
         return new TensorValue(Tensor(name, 1, dims, raw));
     }
 
+    public static TensorValue UInt8Tensor(string name, byte[] values) => new(Tensor(name, 2, [values.Length], values));
+
+    public static TensorValue DoubleTensor(string name, double[] values)
+    {
+        byte[] raw = new byte[values.Length * 8];
+        for (int i = 0; i < values.Length; i++)
+        {
+            BinaryPrimitives.WriteDoubleLittleEndian(raw.AsSpan(i * 8), values[i]);
+        }
+
+        return new TensorValue(Tensor(name, 11, [values.Length], raw));
+    }
+
     public static TensorValue Int64Tensor(string name, long[] values, params long[] dims)
     {
         byte[] raw = new byte[values.Length * 8];
@@ -191,6 +220,14 @@ internal sealed class ModelBuilder
         var m = new Msg();
         m.Varint(1, 8);
         m.Bytes(8, opset.ToArray());
+        foreach ((string domain, int version) in _extraOpsets)
+        {
+            var extra = new Msg();
+            extra.String(1, domain);
+            extra.Varint(2, (ulong)version);
+            m.Bytes(8, extra.ToArray());
+        }
+
         m.Bytes(7, g.ToArray());
         return m.ToArray();
     }

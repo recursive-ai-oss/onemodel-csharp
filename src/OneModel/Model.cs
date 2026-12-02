@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Immutable;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using RecursiveAI.OneModel.Graph;
 using RecursiveAI.OneModel.Tensors;
@@ -119,10 +120,49 @@ public sealed class Model : IDisposable
     /// <exception cref="SessionException">As <see cref="Run(float[])"/>.</exception>
     public TOut[] Run<TIn, TOut>(ReadOnlySpan<TIn> input, ReadOnlySpan<int> shape, out Shape outputShape)
         where TIn : unmanaged
+        where TOut : unmanaged => RunNamed<TIn, TOut>(input, shape, SingleOutput(), out outputShape);
+
+    /// <summary>
+    /// Runs a model that has several outputs and returns one of them, chosen by name. A tree classifier exported from scikit-learn or
+    /// XGBoost has two: the predicted labels (int64) and the class probabilities (float32).
+    /// </summary>
+    /// <typeparam name="TIn">Must match the model input's element type.</typeparam>
+    /// <typeparam name="TOut">Must match the chosen output's element type.</typeparam>
+    /// <param name="input">The values in row-major order.</param>
+    /// <param name="shape">The input's shape; empty takes it from the model as in <see cref="Run{TIn, TOut}(ReadOnlySpan{TIn}, ReadOnlySpan{int})"/>.</param>
+    /// <param name="outputName">The name of the output to return; <see cref="Session.Outputs"/> lists them.</param>
+    /// <exception cref="SessionException">As <see cref="Run(float[])"/>; also if the model has no output with that name or it holds another element type than <typeparamref name="TOut"/>.</exception>
+    public TOut[] Run<TIn, TOut>(ReadOnlySpan<TIn> input, ReadOnlySpan<int> shape, string outputName)
+        where TIn : unmanaged
+        where TOut : unmanaged => RunNamed<TIn, TOut>(input, shape, outputName, out _);
+
+    /// <summary>As <see cref="Run{TIn, TOut}(ReadOnlySpan{TIn}, ReadOnlySpan{int}, string)"/>, also reporting the output's shape.</summary>
+    /// <param name="input">The values in row-major order.</param>
+    /// <param name="shape">The input's shape; empty takes it from the model.</param>
+    /// <param name="outputName">The name of the output to return.</param>
+    /// <param name="outputShape">The shape of the returned values.</param>
+    /// <exception cref="SessionException">As <see cref="Run{TIn, TOut}(ReadOnlySpan{TIn}, ReadOnlySpan{int}, string)"/>.</exception>
+    public TOut[] Run<TIn, TOut>(ReadOnlySpan<TIn> input, ReadOnlySpan<int> shape, string outputName, out Shape outputShape)
+        where TIn : unmanaged
+        where TOut : unmanaged => RunNamed<TIn, TOut>(input, shape, outputName, out outputShape);
+
+    private TOut[] RunNamed<TIn, TOut>(ReadOnlySpan<TIn> input, ReadOnlySpan<int> shape, string outName, out Shape outputShape)
+        where TIn : unmanaged
         where TOut : unmanaged
     {
         int primary = PrimaryInput();
-        string outName = SingleOutput();
+        bool found = false;
+        foreach (TensorInfo o in Session.Outputs)
+        {
+            found |= o.Name == outName;
+        }
+
+        if (!found)
+        {
+            string names = string.Join(", ", Session.Outputs.Select(o => "'" + o.Name + "'"));
+            throw new SessionException(SessionErrorKind.InvalidInput, $"The model has no output named '{outName}'; its outputs are {names}.");
+        }
+
         Span<int> resolved = stackalloc int[StackDims];
         Shape s = ResolveShape(primary, input.Length, shape, resolved);
         using Tensor inT = Tensor.FromSpan(input, s);

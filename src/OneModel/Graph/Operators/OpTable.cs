@@ -1,4 +1,5 @@
 using RecursiveAI.OneModel.Graph.Operators.Elementwise;
+using RecursiveAI.OneModel.Graph.Operators.Ml;
 using RecursiveAI.OneModel.Graph.Operators.Quant;
 
 namespace RecursiveAI.OneModel.Graph.Operators;
@@ -127,6 +128,9 @@ internal static class OpTable
         IntegerMatMulOp.QLinearMatMul,
         IntegerConvOp.ConvInteger,
         IntegerConvOp.QLinearConv,
+
+        // ai.onnx.ml: tree ensembles (opsets 1, 3 and 5) and ZipMap (a typed refusal).
+        .. TreeEnsembleOps.Defs,
 
         // Operators added for backend-test coverage.
         .. CoverageTable.All,
