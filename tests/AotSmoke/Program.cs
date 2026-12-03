@@ -190,6 +190,44 @@ foreach (ArithmeticMode mode in new[] { ArithmeticMode.Fast, ArithmeticMode.Exac
     }
 }
 
+// A support vector classifier with probabilities (RBF kernel, pairwise coupling) and a linear classifier with string labels, both exported by
+// scikit-learn, in both modes: labels equal, scores close to ONNX Runtime's.
+foreach ((string stem, bool stringLabels, int failure) in new[] { ("svm_classifier", false, 41), ("linear_classifier_string", true, 42) })
+{
+    using JsonDocument linDoc = JsonDocument.Parse(Open(stem + ".json"));
+    float[] linInput = [.. linDoc.RootElement.GetProperty("input").EnumerateArray().Select(e => (float)e.GetDouble())];
+    float[] linScores = [.. linDoc.RootElement.GetProperty("scores").EnumerateArray().Select(e => (float)e.GetDouble())];
+    int[] linShape = [.. linDoc.RootElement.GetProperty("shape").EnumerateArray().Select(e => e.GetInt32())];
+    foreach (ArithmeticMode mode in new[] { ArithmeticMode.Fast, ArithmeticMode.Exact })
+    {
+        using Model linModel = Model.Load(Open(stem + ".onnx"), new ModelOptions { Mode = mode });
+        bool labelsEqual;
+        if (stringLabels)
+        {
+            string[] linWant = [.. linDoc.RootElement.GetProperty("labels").EnumerateArray().Select(e => e.GetString()!)];
+            labelsEqual = linModel.RunStrings<float>(linInput, linShape, linModel.Session.Outputs[0].Name).AsSpan().SequenceEqual(linWant);
+        }
+        else
+        {
+            long[] linWant = [.. linDoc.RootElement.GetProperty("labels").EnumerateArray().Select(e => e.GetInt64())];
+            labelsEqual = linModel.Run<float, long>(linInput, linShape, linModel.Session.Outputs[0].Name).AsSpan().SequenceEqual(linWant);
+        }
+
+        float[] linGot = linModel.Run<float, float>(linInput, linShape, linModel.Session.Outputs[1].Name);
+        double linWorst = 0;
+        for (int i = 0; i < linGot.Length; i++)
+        {
+            linWorst = Math.Max(linWorst, Math.Abs(linGot[i] - linScores[i]));
+        }
+
+        Console.WriteLine($"{mode}: {stem}, labels {(labelsEqual ? "equal" : "DIFFER")}, max score difference {linWorst:E2}");
+        if (!labelsEqual || linGot.Length != linScores.Length || linWorst > 1e-5)
+        {
+            return failure;
+        }
+    }
+}
+
 // int8: a dynamically quantized MLP and a static QDQ convolution net (made with ONNX Runtime's quantization tool) against ONNX Runtime's
 // output. Integer products are exact, so the only differences are float roundings and the odd 8-bit step; the bound is loose on purpose.
 foreach ((string name, double bound) in new[] { ("int8_dyn", 2e-2), ("int8_qdq", 1e-1) })

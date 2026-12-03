@@ -161,6 +161,170 @@ Errors against ONNX Runtime (fast mode, one thread; scaled = max abs error / max
 
 The table is reproducible with `ONEMODEL_ML_REPORT=<file>` set while running `MlOracleTests`. The largest errors are the PROBIT groups (ONNX Runtime's approximation); the rest are float32 rounding or zero, and every label, string and key order is equal. The two backend cases `test_ai_onnx_ml_tree_ensemble_set_membership` and `_single_tree` pass in both modes (`docs/conformance.md`); the pinned backend data and the onnx 1.23.2 case generator have no case for `ZipMap`.
 
+## Linear models and SVMs
+
+`LinearRegressor`, `LinearClassifier`, `SVMClassifier` and `SVMRegressor` (domain `ai.onnx.ml`, opset 1 and every later opset, which do not change them). They are what scikit-learn's linear models and support vector machines export through skl2onnx with the exporters' default options: `LinearRegression`, `Ridge`, `Lasso`, `ElasticNet`, `SGDRegressor`, `LinearSVR` and the other linear regressors; `LogisticRegression` (binary, multinomial, one-against-rest), `RidgeClassifier`, `LinearSVC`; `SVC` and `NuSVC` (every kernel, with and without `probability`); `SVR`, `NuSVR`, `OneClassSVM`. As with the tree operators, semantics the specification (`Operators-ml.md`) leaves open were settled by ONNX Runtime 1.31.1's output on crafted models, and where it contradicts the specification the specification is followed ("Differences from ONNX Runtime" below).
+
+### Inputs, outputs, types
+
+- Input `X`: float32, float64, int32 or int64, 1-D (one row) or 2-D `[N, F]`. Every value is converted to float32 first and all arithmetic is float32 (the sums of an SVM are in double, see below). ONNX Runtime has no float64 or integer kernel for the two regressors; the library takes them. float16 inputs go through the widening adapter like any other operator. The width `F` must equal the model's: the number of coefficients per output, or the number of values per support vector. A mismatch, a rank other than 1 or 2 and every inconsistent attribute length are `SessionException`s naming the operator and the attribute; sizes are checked before anything is allocated.
+- `LinearRegressor`: `Y` float32 `[N, targets]`. `LinearClassifier` and `SVMClassifier`: `Y` the labels `[N]` (int64 for `classlabels_ints`, a string tensor for `classlabels_strings`, written as for the tree classifiers) and `Z` the float32 scores (columns below). `SVMRegressor`: `Y` float32 `[N, 1]`; with `one_class` the values are +1 and -1. `Z` is optional.
+- A model with at most 2^20 targets or classes. Class labels need two or more entries.
+
+### LinearRegressor
+
+`coefficients` holds `targets` rows of `F` weights, row by row; `intercepts` has `targets` entries or none. `Y[n, t] = sum over f of X[n, f] * coefficients[t, f] + intercepts[t]`, then `post_transform` over the targets of a row (the same transforms as for the tree operators; `SOFTMAX` runs over the row).
+
+### LinearClassifier
+
+One row of `coefficients` per class. For two classes a single row (the score of the second class) is also allowed; `intercepts` then has one entry. `intercepts` is read as one per class when it is absent (ONNX Runtime refuses a model without intercepts; the library takes zeros). `multi_class` is read and has no effect, as in ONNX Runtime.
+
+- **One row per class** (E >= 2 scores): `Z` is the E scores with `post_transform` applied over the row. `Y` is the label of the first of the largest scores, taken before the transform (NaN scores never win, and a row of NaN gives class 0).
+- **A single row** (two classes, score s): the label is class 1 when `s > 0`, class 0 otherwise (zero and NaN included). `Z` has two columns: `[1 - s, s]` for NONE, SOFTMAX and SOFTMAX_ZERO; `[sigmoid(-s), sigmoid(s)]` for LOGISTIC; `[probit(1 - s), probit(s)]` for PROBIT. (ONNX Runtime leaves the PROBIT pair partly unset.)
+
+### SVMClassifier
+
+The layout is LIBSVM's one-against-one (Chang and Lin 2011) with ONNX Runtime's sign convention for `rho`. Support vectors are `vectors_per_class[c]` consecutive rows of `support_vectors` (`T` of them, `F` values each, so `F = len(support_vectors) / T`); `coefficients` has `classes - 1` rows of `T` entries; `rho`, `prob_a` and `prob_b` have one entry per pair of classes, pairs in the order (0,1), (0,2), ..., (1,2), ... . A class may have no support vectors.
+
+For a row x let k[s] be the kernel value of support vector s. The score of the pair (i, j), i < j, is the sum of `coefficients[j-1, s] * k[s]` over the support vectors of class i, plus the sum of `coefficients[i, s] * k[s]` over those of class j, plus `rho[pair]` (added, not subtracted). Kernels (`kernel_params` = gamma, coef0, degree, all required except for LINEAR): LINEAR `dot(sv, x)`; POLY `(gamma * dot + coef0)^degree`; RBF `exp(-gamma * |sv - x|^2)`; SIGMOID `tanh(gamma * dot + coef0)`.
+
+- **Label:** each pair votes for class i when its score is `> 0` and for class j otherwise; the class with the most votes wins, the first of equals. This holds with and without probabilities.
+- **`Z`, no probabilities** (`prob_a` and `prob_b` absent): for more than two classes the pair scores (`C(C-1)/2` columns). For two classes, with s the pair score: `[-s, s]` for NONE; `[sigmoid(-s), sigmoid(s)]` for LOGISTIC; `[1 - s, s]` for SOFTMAX and SOFTMAX_ZERO; `[probit(1 - s), probit(s)]` for PROBIT.
+- **`Z`, probabilities** (`prob_a` and `prob_b` given): Platt's sigmoid per pair, `r = 1 / (1 + exp(A * s + B))`, clipped to `[1e-7, 1 - 1e-7]`. Two classes: `Z = [r, 1 - r]`. More classes: the pairwise coupling of Wu, Lin and Weng (JMLR 2004, method 2, as in the appendix of the LIBSVM paper): minimise `p'Qp` with `sum p = 1` by their iteration, stopping when `max |(Qp)_t - p'Qp| < 0.005 / C` or after `max(100, C)` sweeps, in double. `Z` has one column per class and rows sum to 1. Then `post_transform` is applied over the row (on probabilities, as ONNX Runtime does).
+- Other `post_transform` values apply over the row of `Z` as in the linear classifier. SOFTMAX_ZERO follows ONNX Runtime's measured rule: the maximum is taken over every entry, an entry within 1e-7 of zero is not exponentiated and not summed and is scaled by `exp(-max)`, and every entry is divided by the sum, so a row without an entry outside that band divides by zero (NaN for exact zeros).
+
+### SVMRegressor
+
+`n_supports` support vectors (when it is 0, as the specification defaults it, the number of coefficients), `coefficients` one per support vector, `rho` exactly one entry. The score is `sum of coefficients[s] * k[s] + rho[0]`. With `one_class` the output is +1 when the score is above 0 and -1 otherwise (zero and NaN: -1); otherwise `post_transform` is applied to the score as the specification says.
+
+### Arithmetic and exactness
+
+- **Linear models:** each output is `((((0 + x0 w0) + x1 w1) + ...) + intercept)` in float32, features in increasing index, the product and the sum each rounded (no fused multiply-add). Several outputs share one vector register and four rows are interleaved, but every output keeps its own chain, so the result is the scalar loop's bits on every kernel path.
+- **SVMs:** the kernel values are computed in vector lanes across the support vectors, each lane with its own chain over the features in increasing index: `acc = acc + sv[f] * x[f]` (RBF: `acc + (sv[f] - x[f])^2`), then the kernel function: the library's `exp` and `tanh` polynomials (`docs/exact-transcendentals.md`) and, for POLY with an integer degree, `base^degree` by repeated squaring (binary digits of `|degree|` from the lowest; a negative degree is the reciprocal; at most 1e9 in magnitude). The coefficient sums are accumulated in double, support vectors in increasing order, class i's range before class j's, then `rho`, then rounded to float32. Platt's sigmoid is the library's float32 sigmoid; the coupling is IEEE double arithmetic.
+- **Both modes run the same code**, and the results are bit-identical across kernel paths (scalar, 128-, 256- and 512-bit lanes), arithmetic modes and thread counts. Exact mode refuses at session creation, naming the operator: a `PROBIT` post transform (the BCL's logarithm) and, for SVM, a POLY kernel whose degree is not an integer (the BCL's `pow`); everything else in these four operators is exact. A one-class `SVMRegressor` ignores `post_transform`, so PROBIT does not stop it.
+- **Chunks:** rows are split into chunks of 32 for the linear models, and for the SVMs of `clamp(65536 / (T * F padded to 32), 1, 32)` rows (the model's size only); each chunk writes only its own rows. Steady-state runs allocate nothing from the heap (string labels allocate their output from the run's arena, as for the trees).
+
+### Not supported
+
+- More than 2^20 classes or targets.
+- The GPU package has no kernels for these operators; a session with `Device = Gpu` keeps them on the CPU.
+
+### Differences from ONNX Runtime 1.31.1
+
+Found by running crafted models; each is a place where we follow the specification or the intended meaning, or where ONNX Runtime is not accurate.
+
+- **`post_transform` on a single score.** ONNX Runtime applies PROBIT but ignores LOGISTIC, SOFTMAX and SOFTMAX_ZERO for a one-target `LinearRegressor`, and ignores every `post_transform` of `SVMRegressor`. The specification says the transform is applied to the output; so do we (LOGISTIC gives `sigmoid(s)`, SOFTMAX gives 1, PROBIT `probit(s)`). The oracle cases for these are computed from the specification (`oracle: spec` in the data).
+- **Binary PROBIT.** ONNX Runtime leaves part of the pair unset for a one-row `LinearClassifier` and a two-class `SVMClassifier` without probabilities; we give `[probit(1 - s), probit(s)]`.
+- **Two-class probabilities.** ONNX Runtime's logistic for the two-class `SVMClassifier` is not accurate: measured against the exact function, up to 5e-3 absolute (for a score of -8 with `A = -1`, `B = 0` it returns 3e-7 where the exact value is 3.4e-4). For three or more classes it matches LIBSVM's coupling, computed independently in double precision, to 2.3e-7. We compute the exact function; the oracle tolerance for two-class probabilities is 1e-2 scaled.
+- **Sums in double.** ONNX Runtime accumulates the coefficient-weighted kernel values in float32; a linear one-class SVM whose score is a small difference of large terms differs from ours by up to 2e-6 absolute (against a double-precision reference ours is the accurate one). The tolerance for those cases is 1e-2 scaled.
+- **Attribute lengths.** ONNX Runtime refuses a `LinearClassifier` without `intercepts` and an `SVMRegressor` with `n_supports` 0 (at load or at the first run); we take zero intercepts and the number of coefficients. In the other direction it accepts models the specification does not describe: a `LinearRegressor` whose `intercepts` do not match `targets` (it uses none), a classifier whose `intercepts` and `classlabels` disagree, coefficients, `rho` or support-vector lists longer than the model needs, and an input narrower than the coefficient rows (it reads the first features of each row). We refuse all of those with a typed error naming the attribute.
+- **Polynomial degree.** ONNX Runtime uses `pow` for every degree; we use repeated squaring for integer degrees, which differs in the last bit or two and is exact. Non-integer degrees use `Math.Pow` and are not exact; a negative base with a non-integer degree is NaN in both.
+
+### Checks
+
+`tools/ml_oracle_linear.py` builds the cases and runs ONNX Runtime 1.31.1 on them: `testdata/ops-ml/linear-svm.json.gz` (456 cases). Hand-built graphs cover every attribute and form: 1 to 70 features, 1 to 12 classes or targets, one-row and per-class linear classifiers, all four kernels, POLY degrees 0, 1, 2, 3, 5, -1 and 2.5, every post transform for each form, probabilities for 2 to 7 classes, a class without support vectors, string and integer labels, float64, int32 and int64 inputs, 1-D inputs, empty batches and rows of NaN, infinities, 1e30 and -0 (labels and non-finite scores equal), ties, zero scores, SOFTMAX_ZERO edges. scikit-learn exports through skl2onnx with the exporters' default options (ZipMap on, string labels where the labels are strings, and ZipMap off): `LogisticRegression`, `LogisticRegressionCV`, one-against-rest `LogisticRegression`, `RidgeClassifier`, `RidgeClassifierCV`, `LinearSVC`, `SVC` with the linear, RBF, polynomial and sigmoid kernels with and without `probability`, `NuSVC`; `LinearRegression`, `Ridge`, `RidgeCV`, `Lasso`, `ElasticNet`, `SGDRegressor`, `PassiveAggressiveRegressor`, `BayesianRidge`, `ARDRegression`, `HuberRegressor`, `Lars`, `LassoLars`, `OrthogonalMatchingPursuit`, `TheilSenRegressor`, `RANSACRegressor`, `QuantileRegressor`, `LinearSVR`, `SVR` (four kernels), `NuSVR`, and `OneClassSVM` (four kernels), binary and multi-class, one and two targets. `SGDClassifier`, `Perceptron` and `PassiveAggressiveClassifier` export as MatMul, Add and ArgMax and use none of these operators. Each export is a case twice: whole (the ZipMap, Cast, Normalizer and ArrayFeatureExtractor of the pipeline included) and as a "core" case, only the `ai.onnx.ml` node of these four on the model's input; a whole export whose other operators are missing from the library is reported as not run rather than passed. There are no `onnx/backend/test` cases for these four operators, in the frozen 1.22.0 data or in the 1.23.2 case generator.
+
+`LinearSvmOracleTests` runs each case in both modes on every kernel path and on 1 and 4 threads: labels and strings equal, map keys equal in order, scores within the case tolerance, and the results bit-identical across paths, modes and thread counts. `LinearSvmErrorTests` has the hostile and the specification-only cases.
+
+Errors against ONNX Runtime (fast mode, one thread; scaled = max abs error / max abs reference value, at least 1e-3) by case group; the "core" duplicates of the exports are not listed. The probability and one-class groups are the ones with the loose tolerances above. The table is reproducible with `ONEMODEL_ML_REPORT=<file>` set while running `LinearSvmOracleTests`.
+
+| Case group | Cases | Max abs error | Max scaled error | Label outputs differing |
+|---|---|---|---|---|
+| ARDRegression | 1 | 2.38E-007 | 4.03E-008 | 0 |
+| BayesianRidge | 1 | 2.38E-007 | 4.00E-008 | 0 |
+| ElasticNet | 2 | 2.38E-007 | 4.04E-008 | 0 |
+| HuberRegressor | 1 | 4.77E-007 | 8.08E-008 | 0 |
+| Lars | 1 | 4.77E-007 | 7.99E-008 | 0 |
+| Lasso | 2 | 2.38E-007 | 4.04E-008 | 0 |
+| LassoLars | 1 | 2.38E-007 | 4.04E-008 | 0 |
+| LinearRegression | 2 | 4.77E-007 | 7.99E-008 | 0 |
+| LinearSVC | 4 | 4.77E-007 | 1.09E-007 | 0 |
+| LinearSVR | 1 | 4.77E-007 | 7.71E-008 | 0 |
+| LogisticRegression | 4 | 1.19E-007 | 1.20E-007 | 0 |
+| LogisticRegressionCV | 2 | 5.96E-008 | 6.51E-008 | 0 |
+| NuSVC | 2 | 1.19E-006 | 3.95E-007 | 0 |
+| NuSVC_prob | 4 | 2.92E-003 | 2.92E-003 | 0 |
+| NuSVR | 1 | 9.54E-007 | 3.28E-007 | 0 |
+| OneClassSVM_linear_ml1 | 1 | 2.21E-006 | 2.21E-003 | 0 |
+| OneClassSVM_poly_ml1 | 1 | 3.31E-007 | 3.46E-006 | 0 |
+| OneClassSVM_rbf_ml1 | 1 | 8.34E-007 | 5.36E-007 | 0 |
+| OneClassSVM_sigmoid_ml1 | 1 | 4.77E-007 | 4.23E-007 | 0 |
+| OrthogonalMatchingPursuit | 1 | 0.00E+000 | 0.00E+000 | 0 |
+| PassiveAggressiveRegressor | 1 | 2.38E-007 | 3.89E-008 | 0 |
+| QuantileRegressor | 1 | 2.38E-007 | 4.03E-008 | 0 |
+| RANSACRegressor | 1 | 1.19E-007 | 1.99E-008 | 0 |
+| Ridge | 2 | 4.77E-007 | 8.03E-008 | 0 |
+| RidgeCV | 2 | 4.77E-007 | 8.00E-008 | 0 |
+| RidgeClassifier | 4 | 1.19E-007 | 7.45E-008 | 0 |
+| RidgeClassifierCV | 2 | 1.19E-007 | 7.68E-008 | 0 |
+| SGDRegressor | 1 | 4.77E-007 | 8.01E-008 | 0 |
+| SVC_linear | 2 | 1.97E-006 | 5.35E-007 | 0 |
+| SVC_linear_prob | 4 | 1.74E-003 | 1.79E-003 | 0 |
+| SVC_poly | 2 | 5.96E-007 | 1.89E-007 | 0 |
+| SVC_poly_prob | 4 | 3.24E-003 | 3.27E-003 | 0 |
+| SVC_rbf | 4 | 1.19E-007 | 6.63E-008 | 0 |
+| SVC_rbf_prob | 8 | 2.03E-003 | 2.04E-003 | 0 |
+| SVC_sigmoid | 2 | 4.77E-007 | 1.50E-007 | 0 |
+| SVC_sigmoid_prob | 4 | 3.29E-003 | 3.42E-003 | 0 |
+| SVR_linear | 1 | 8.82E-006 | 1.43E-006 | 0 |
+| SVR_poly | 1 | 1.91E-006 | 2.63E-007 | 0 |
+| SVR_rbf | 1 | 9.54E-007 | 3.26E-007 | 0 |
+| SVR_sigmoid | 1 | 1.91E-006 | 3.89E-007 | 0 |
+| TheilSenRegressor | 1 | 2.38E-007 | 4.03E-008 | 0 |
+| lincls_1d | 1 | 1.19E-007 | 3.34E-008 | 0 |
+| lincls_F1 | 5 | 0.00E+000 | 0.00E+000 | 0 |
+| lincls_F3 | 10 | 2.38E-007 | 9.03E-008 | 0 |
+| lincls_F40 | 5 | 4.77E-007 | 1.55E-007 | 0 |
+| lincls_F8 | 5 | 2.38E-007 | 9.31E-008 | 0 |
+| lincls_double | 1 | 4.77E-007 | 9.21E-008 | 0 |
+| lincls_empty | 1 | 0.00E+000 | 0.00E+000 | 0 |
+| lincls_int32 | 1 | 9.54E-007 | 6.70E-008 | 0 |
+| lincls_int64 | 1 | 9.54E-007 | 8.68E-008 | 0 |
+| lincls_multi | 1 | 2.38E-007 | 3.88E-008 | 0 |
+| lincls_post | 19 | 8.58E-004 | 4.42E-004 | 0 |
+| lincls_strings | 3 | 4.77E-007 | 1.04E-007 | 0 |
+| lincls_ties | 1 | 4.77E-007 | 3.76E-008 | 0 |
+| lincls_wide | 1 | 1.19E-007 | 1.90E-007 | 0 |
+| lincls_zero | 1 | 0.00E+000 | 0.00E+000 | 0 |
+| linreg_1d | 1 | 2.38E-007 | 8.14E-008 | 0 |
+| linreg_F1 | 4 | 0.00E+000 | 0.00E+000 | 0 |
+| linreg_F17 | 4 | 2.38E-007 | 1.04E-007 | 0 |
+| linreg_F2 | 4 | 2.38E-007 | 7.43E-008 | 0 |
+| linreg_F5 | 8 | 4.77E-007 | 1.11E-007 | 0 |
+| linreg_F70 | 4 | 4.17E-007 | 1.34E-007 | 0 |
+| linreg_double | 1 | 2.38E-007 | 5.47E-008 | 0 |
+| linreg_empty | 1 | 0.00E+000 | 0.00E+000 | 0 |
+| linreg_int32 | 1 | 1.91E-006 | 1.16E-007 | 0 |
+| linreg_int64 | 1 | 1.91E-006 | 1.16E-007 | 0 |
+| linreg_nointercept | 1 | 4.77E-007 | 4.84E-008 | 0 |
+| linreg_one | 1 | 1.31E-005 | 8.18E-005 | 0 |
+| linreg_post | 6 | 1.23E-003 | 5.99E-004 | 0 |
+| linreg_spec | 2 | 2.98E-008 | 3.60E-008 | 0 |
+| svmcls_1d | 1 | 1.49E-008 | 2.18E-008 | 0 |
+| svmcls_LINEAR | 20 | 3.71E-003 | 3.82E-003 | 0 |
+| svmcls_POLY | 27 | 4.96E-003 | 8.75E-003 | 0 |
+| svmcls_RBF | 20 | 2.14E-003 | 2.72E-003 | 0 |
+| svmcls_SIGMOID | 20 | 3.44E-003 | 4.73E-003 | 0 |
+| svmcls_double | 1 | 5.96E-008 | 5.52E-008 | 0 |
+| svmcls_empty | 3 | 1.19E-007 | 1.03E-007 | 0 |
+| svmcls_int32 | 1 | 2.98E-008 | 2.99E-008 | 0 |
+| svmcls_int64 | 1 | 5.96E-008 | 6.35E-008 | 0 |
+| svmcls_large | 1 | 1.19E-007 | 2.19E-007 | 0 |
+| svmcls_post | 14 | 1.59E-003 | 2.54E-003 | 0 |
+| svmcls_strings | 3 | 1.19E-007 | 8.89E-008 | 0 |
+| svmcls_zero | 1 | 0.00E+000 | 0.00E+000 | 0 |
+| svmreg_1d | 1 | 2.98E-008 | 9.49E-008 | 0 |
+| svmreg_LINEAR | 6 | 9.54E-007 | 1.76E-007 | 0 |
+| svmreg_POLY | 10 | 2.19E-005 | 1.58E-006 | 0 |
+| svmreg_RBF | 6 | 1.66E-007 | 6.21E-007 | 0 |
+| svmreg_SIGMOID | 6 | 1.79E-007 | 2.16E-007 | 0 |
+| svmreg_double | 1 | 5.96E-008 | 1.90E-007 | 0 |
+| svmreg_empty | 1 | 0.00E+000 | 0.00E+000 | 0 |
+| svmreg_int32 | 1 | 2.24E-008 | 1.64E-007 | 0 |
+| svmreg_int64 | 1 | 2.24E-008 | 1.64E-007 | 0 |
+| svmreg_oneclass | 5 | 0.00E+000 | 0.00E+000 | 0 |
+| svmreg_spec | 2 | 5.96E-008 | 1.00E-007 | 0 |
+
 ## Preprocessing and encoders
 
 `Scaler`, `Normalizer`, `Binarizer`, `Imputer`, `FeatureVectorizer`, `ArrayFeatureExtractor`, `OneHotEncoder`, `LabelEncoder` (opsets 1, 2 and 4), `CategoryMapper`, `DictVectorizer` and `CastMap` (domain `ai.onnx.ml`). They are what scikit-learn's scalers, imputers and encoders export through skl2onnx with the default options, and what `ColumnTransformer` and `FeatureUnion` pipelines are made of. The element types are the specification's (`Operators-ml.md`), which is wider than ONNX Runtime's in places (int32 imputing, double binarizing, int16 and int32 label keys); where ONNX Runtime 1.31.1 was the reference for something the specification leaves open, it is listed below.
