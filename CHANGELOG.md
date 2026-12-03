@@ -2,6 +2,12 @@
 
 All notable changes are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- `ai.onnx.ml` linear models and support vector machines: `LinearRegressor`, `LinearClassifier`, `SVMClassifier` (LINEAR, POLY, RBF and SIGMOID kernels, one-against-one voting, Platt probabilities with pairwise coupling) and `SVMRegressor` (including `one_class`), as exported by skl2onnx for `LogisticRegression`, `LinearRegression`, `Ridge`, `Lasso`, `ElasticNet`, `LinearSVC`, `LinearSVR`, `SGDRegressor`, `SVC`, `NuSVC`, `SVR`, `NuSVR`, `OneClassSVM` and the other scikit-learn estimators that use them. Integer and string labels, every `post_transform`, float32, float64, int32 and int64 inputs. Fast and exact mode give the same bits on every ISA and thread count; exact mode refuses only PROBIT and a POLY kernel with a non-integer degree. Checked against ONNX Runtime 1.31.1 on 456 generated cases; semantics, the few differences from ONNX Runtime and the measured errors: `docs/ops-ml.md`.
+
 ## [1.4.0] - 2026-12-02
 
 Tree-ensemble models from scikit-learn, XGBoost and LightGBM load and run in pure managed code, exported with their default options, including string class labels and ZipMap probability maps. Additive: no breaking change, and results of every other operator are unchanged bit for bit. `RecursiveAI.OneModel.Training` and `RecursiveAI.OneModel.Gpu` have no changes of their own and move to 1.4.0 with it (the GPU package keeps these operators on the CPU).

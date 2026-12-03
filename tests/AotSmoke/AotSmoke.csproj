@@ -29,6 +29,10 @@
     <EmbeddedResource Include="../../testdata/ops-ml/xgb_classifier.json" LogicalName="xgb_classifier.json" />
     <EmbeddedResource Include="../../testdata/ops-ml/rf_string_zipmap.onnx" LogicalName="rf_string_zipmap.onnx" />
     <EmbeddedResource Include="../../testdata/ops-ml/rf_string_zipmap.json" LogicalName="rf_string_zipmap.json" />
+    <EmbeddedResource Include="../../testdata/ops-ml/svm_classifier.onnx" LogicalName="svm_classifier.onnx" />
+    <EmbeddedResource Include="../../testdata/ops-ml/svm_classifier.json" LogicalName="svm_classifier.json" />
+    <EmbeddedResource Include="../../testdata/ops-ml/linear_classifier_string.onnx" LogicalName="linear_classifier_string.onnx" />
+    <EmbeddedResource Include="../../testdata/ops-ml/linear_classifier_string.json" LogicalName="linear_classifier_string.json" />
     <EmbeddedResource Include="../../testdata/finetune/mini_bert.onnx" LogicalName="mini_bert.onnx" />
   </ItemGroup>
 
