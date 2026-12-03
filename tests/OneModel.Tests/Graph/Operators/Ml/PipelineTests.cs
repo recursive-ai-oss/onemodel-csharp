@@ -35,7 +35,7 @@ public class PipelineTests
     internal static Spec ReadSpec(JsonElement e)
     {
         string type = e.GetProperty("dtype").GetString()!;
-        if (type == "maps")
+        if (type is "maps" or "map")
         {
             return new Spec(type, [], [], null, e.Clone());
         }
@@ -61,11 +61,28 @@ public class PipelineTests
                 continue;
             }
 
-            list.Add(new Pipeline(p.GetProperty("name").GetString()!, p.GetProperty("group").GetString()!, p.GetProperty("tol").GetDouble(),
-                Convert.FromBase64String(p.GetProperty("model").GetString()!),
+            byte[] model = Convert.FromBase64String(p.GetProperty("model").GetString()!);
+            string[] ops = p.GetProperty("ops").EnumerateArray().Select(o => o.GetString()!).ToArray();
+            string name = p.GetProperty("name").GetString()!, group = p.GetProperty("group").GetString()!;
+            double tol = p.GetProperty("tol").GetDouble();
+
+            // A pipeline with a map input is run on several single-map inputs; each run is one entry here.
+            if (p.TryGetProperty("runs", out JsonElement runs))
+            {
+                int r = 0;
+                foreach (JsonElement run in runs.EnumerateArray())
+                {
+                    list.Add(new Pipeline($"{name}#{r++}", group, tol, model,
+                        run.GetProperty("inputs").EnumerateObject().ToDictionary(o => o.Name, o => ReadSpec(o.Value)),
+                        run.GetProperty("outputs").EnumerateObject().ToDictionary(o => o.Name, o => ReadSpec(o.Value)), ops));
+                }
+
+                continue;
+            }
+
+            list.Add(new Pipeline(name, group, tol, model,
                 p.GetProperty("inputs").EnumerateObject().ToDictionary(o => o.Name, o => ReadSpec(o.Value)),
-                p.GetProperty("outputs").EnumerateObject().ToDictionary(o => o.Name, o => ReadSpec(o.Value)),
-                p.GetProperty("ops").EnumerateArray().Select(o => o.GetString()!).ToArray()));
+                p.GetProperty("outputs").EnumerateObject().ToDictionary(o => o.Name, o => ReadSpec(o.Value)), ops));
         }
 
         return list;
@@ -98,10 +115,23 @@ public class PipelineTests
     internal static Dictionary<string, Tensor> MakeInputs(Dictionary<string, Spec> specs, Session s, List<Tensor> owned)
     {
         using var inputs = new ModelInputs();
+        var maps = new Dictionary<string, Tensor>();
         foreach ((string name, Spec spec) in specs)
         {
             switch (spec.DType)
             {
+                case "map":
+                {
+                    double[] values = spec.Raw.GetProperty("values").EnumerateArray().Select(v => v.GetDouble()).ToArray();
+                    JsonElement keys = spec.Raw.GetProperty("keys");
+                    Tensor map = spec.Raw.GetProperty("keyType").GetString() == "str"
+                        ? ModelValues.Map(keys.EnumerateArray().Select((k, i) => KeyValuePair.Create(k.GetString()!, (float)values[i])))
+                        : ModelValues.Map(keys.EnumerateArray().Select((k, i) => KeyValuePair.Create(k.GetInt64(), (float)values[i])));
+                    owned.Add(map);
+                    maps[name] = map;
+                    break;
+                }
+
                 case "f32": inputs.Add<float>(name, ToArray<float>(spec.Data), spec.Shape); break;
                 case "f64": inputs.Add<double>(name, ToArray<double>(spec.Data), spec.Shape); break;
                 case "i64": inputs.Add<long>(name, ToArray<long>(spec.Data), spec.Shape); break;
@@ -120,7 +150,7 @@ public class PipelineTests
 
         // The tensors made by Build alias the ModelInputs copies, which die with this method, so copy them out.
         Dictionary<string, Tensor> built = inputs.Build(s.Inputs, owned);
-        var result = new Dictionary<string, Tensor>();
+        var result = new Dictionary<string, Tensor>(maps);
         foreach ((string name, Tensor t) in built)
         {
             Tensor c = t.Clone();
@@ -133,8 +163,13 @@ public class PipelineTests
 
     internal static T[] ToArray<T>(byte[] bytes) where T : unmanaged => System.Runtime.InteropServices.MemoryMarshal.Cast<byte, T>(bytes).ToArray();
 
+    /// <summary>The largest absolute and scaled error of the last numeric or map comparison (for the error report).</summary>
+    [ThreadStatic]
+    internal static (double Abs, double Scaled) LastError;
+
     internal static string? Compare(Spec want, Tensor got, double tol)
     {
+        LastError = (0, 0);
         if (want.DType == "maps")
         {
             return CompareMaps(want.Raw, got, tol);
@@ -192,8 +227,15 @@ public class PipelineTests
 
         double[] gd = TensorTestHelpers.Doubles(type, gb), wd = TensorTestHelpers.Doubles(type, want.Data);
         double scale = wd.Where(double.IsFinite).Select(Math.Abs).DefaultIfEmpty(0).Max();
+        double worst = 0;
         for (int i = 0; i < wd.Length; i++)
         {
+            if (double.IsFinite(gd[i]) && double.IsFinite(wd[i]))
+            {
+                worst = Math.Max(worst, Math.Abs(gd[i] - wd[i]));
+                LastError = (worst, worst / Math.Max(scale, 1e-30));
+            }
+
             if (double.IsNaN(wd[i]) || double.IsNaN(gd[i]))
             {
                 if (double.IsNaN(wd[i]) != double.IsNaN(gd[i]))
@@ -257,12 +299,14 @@ public class PipelineTests
             return $"keys [{string.Join(',', gotKeys)}] differ from [{string.Join(',', wantKeys)}]";
         }
 
-        double scale = values.Select(Math.Abs).DefaultIfEmpty(0).Max();
+        double scale = values.Select(Math.Abs).DefaultIfEmpty(0).Max(), worst = 0;
         for (int r = 0; r < n; r++)
         {
             for (int j = 0; j < wantKeys.Length; j++)
             {
                 double g = at(r, wantKeys[j]), w = values[(r * wantKeys.Length) + j];
+                worst = Math.Max(worst, Math.Abs(g - w));
+                LastError = (worst, worst / Math.Max(scale, 1e-30));
                 if (Math.Abs(g - w) > tol * Math.Max(scale, 1e-3))
                 {
                     return $"row {r} key {wantKeys[j]}: got {g:R}, oracle {w:R}";
@@ -271,6 +315,16 @@ public class PipelineTests
         }
 
         return null;
+    }
+
+    // Largest error against ONNX Runtime per pipeline (runs of one map pipeline are merged), mode and output, over every path and thread count.
+    private static readonly Dictionary<string, (double Abs, double Scaled)> Errors = [];
+
+    private static void Record(string pipeline, ArithmeticMode mode, string output, (double Abs, double Scaled) e)
+    {
+        int run = pipeline.IndexOf('#', StringComparison.Ordinal);
+        string key = $"{(run < 0 ? pipeline : pipeline.Substring(0, run))}\t{mode}\t{output}";
+        Errors[key] = Errors.TryGetValue(key, out var old) ? (Math.Max(old.Abs, e.Abs), Math.Max(old.Scaled, e.Scaled)) : e;
     }
 
     private static (string? Failure, byte[][]? Bits, bool NotExact) RunOne(Pipeline p, ArithmeticMode mode, KernelPath path, int threads)
@@ -305,6 +359,7 @@ public class PipelineTests
                         }
 
                         string? why = Compare(want, outs[o], p.Tol);
+                        Record(p.Name, mode, outNames[o], LastError);
                         if (why is not null)
                         {
                             return ($"output {outNames[o]}: {why}", null, false);
@@ -388,6 +443,12 @@ public class PipelineTests
 
             nextMode:;
             }
+        }
+
+        // ONEMODEL_PIPELINE_REPORT=<file> writes the largest absolute and scaled error of every pipeline output (tab separated).
+        if (Environment.GetEnvironmentVariable("ONEMODEL_PIPELINE_REPORT") is { Length: > 0 } report)
+        {
+            File.WriteAllLines(report, Errors.OrderBy(k => k.Key, StringComparer.Ordinal).Select(k => $"{k.Key}\t{k.Value.Abs:E2}\t{k.Value.Scaled:E2}"));
         }
 
         Assert.True(failures.Count == 0, $"{failures.Count} failures ({ran} pipelines ran, {waiting.Count} waiting):\n" + string.Join("\n", failures.Take(40)));

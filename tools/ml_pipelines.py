@@ -305,8 +305,75 @@ def main(out):
     pipeline_case("standard_scaler_only_numeric_inputs", "preprocessing", lambda: Pipeline([("pre", ColumnTransformer([("num", blocks()[0], ["age", "income", "visits"])])), ("m", LogisticRegression(max_iter=300))]), "multi")
 
     text_cases()
+    dict_cases()
     linear_svc_registered(full)
     write(out, src)
+
+
+def dict_cases():
+    """DictVectorizer pipelines: skl2onnx declares the input as a map (one map per run), so each pipeline is run on several single-map
+    inputs; "runs" holds every run's inputs and the outputs ONNX Runtime gave."""
+    from sklearn.ensemble import GradientBoostingClassifier, RandomForestClassifier
+    from sklearn.feature_extraction import DictVectorizer
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.pipeline import Pipeline
+    from skl2onnx import to_onnx
+    from skl2onnx.common.data_types import DictionaryType, FloatTensorType, Int64TensorType, StringTensorType
+    names = ["a", "b", "c", "d"]
+
+    def rows(n, keys, extra=None):
+        out = []
+        for i in range(n):
+            ks = rng.choice(len(keys), int(rng.integers(1, 4)), replace=False)
+            d = {keys[k]: float(np.round(rng.normal(1, 1), 3)) for k in ks}
+            if extra and i % 5 == 0:
+                d[extra] = 2.0
+            out.append(d)
+        return out
+
+    def case(name, keys, key_type, est, label_names=False, sparse=True):
+        train = rows(80, keys)
+        y = np.array(["hi" if sum(d.values()) > 1.5 else "lo" for d in train]) if label_names else np.array([int(sum(d.values()) > 1.5) for d in train])
+        pipe = Pipeline([("v", DictVectorizer(sparse=sparse)), ("m", est)]).fit(train, y)
+        test = rows(8, keys, extra=keys[0] + "_unseen" if key_type == "str" else None)  # ONNX Runtime refuses an empty map
+        kt = StringTensorType([1]) if key_type == "str" else Int64TensorType([1])
+        entry_build = lambda: to_onnx(pipe, initial_types=[("X", DictionaryType(kt, FloatTensorType([1])))], target_opset={"": 17, "ai.onnx.ml": 3})
+        record_runs(name, "dict-vectorizer", entry_build, [{"X": d} for d in test], key_type)
+
+    case("dv_str_RandomForest", names, "str", RandomForestClassifier(n_estimators=4, max_depth=3, random_state=1))
+    case("dv_str_RandomForest_str_labels", names, "str", RandomForestClassifier(n_estimators=4, max_depth=3, random_state=1), label_names=True)
+    case("dv_str_GradientBoosting", names, "str", GradientBoostingClassifier(n_estimators=4, max_depth=2, random_state=1))
+    case("dv_str_LogisticRegression", names, "str", LogisticRegression(max_iter=300))
+    case("dv_str_LogisticRegression_str_labels", names, "str", LogisticRegression(max_iter=300), label_names=True)
+    case("dv_int_RandomForest", [1, 2, 3, 4], "i64", RandomForestClassifier(n_estimators=4, max_depth=3, random_state=1))
+    case("dv_int_LogisticRegression", [1, 2, 3, 4], "i64", LogisticRegression(max_iter=300))
+
+
+def record_runs(name, group, build, runs, key_type):
+    entry = {"name": name, "group": group, "note": "", "tol": 1e-5}
+    try:
+        model = build()
+    except Exception as e:
+        entry.update(status="exporter-refused", reason=str(e).splitlines()[0][:200])
+        entries.append(entry)
+        print(f"exporter refused {name}: {entry['reason']}", file=sys.stderr)
+        return
+    entry["ops"] = ops_of(model)
+    try:
+        sess = ort_session(model)
+        names = [o.name for o in sess.get_outputs()]
+        done = []
+        for r in runs:
+            outs = sess.run(None, r)
+            done.append({"inputs": {k: {"dtype": "map", "keyType": key_type, "keys": [k2 for k2 in v.keys()], "values": [float(x) for x in v.values()]} for k, v in r.items()},
+                         "outputs": {n: encode_output(o) for n, o in zip(names, outs)}})
+    except Exception as e:
+        entry.update(status="ort-refused", reason=str(e).splitlines()[0][:200])
+        entries.append(entry)
+        print(f"ORT refused {name}: {entry['reason']}", file=sys.stderr)
+        return
+    entry.update(status="ok", model=base64.b64encode(model.SerializeToString()).decode(), runs=done, inputs=done[0]["inputs"], outputs=done[0]["outputs"])
+    entries.append(entry)
 
 
 def linear_svc_registered(full):
