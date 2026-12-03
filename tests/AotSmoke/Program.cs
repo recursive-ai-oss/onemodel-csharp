@@ -170,34 +170,34 @@ foreach (ArithmeticMode mode in new[] { ArithmeticMode.Fast, ArithmeticMode.Exac
 // scikit-learn, in both modes: labels equal, scores close to ONNX Runtime's.
 foreach ((string stem, bool stringLabels, int failure) in new[] { ("svm_classifier", false, 41), ("linear_classifier_string", true, 42) })
 {
-    using JsonDocument doc = JsonDocument.Parse(Open(stem + ".json"));
-    float[] input = [.. doc.RootElement.GetProperty("input").EnumerateArray().Select(e => (float)e.GetDouble())];
-    float[] scores = [.. doc.RootElement.GetProperty("scores").EnumerateArray().Select(e => (float)e.GetDouble())];
-    int[] shape = [.. doc.RootElement.GetProperty("shape").EnumerateArray().Select(e => e.GetInt32())];
+    using JsonDocument linDoc = JsonDocument.Parse(Open(stem + ".json"));
+    float[] linInput = [.. linDoc.RootElement.GetProperty("input").EnumerateArray().Select(e => (float)e.GetDouble())];
+    float[] linScores = [.. linDoc.RootElement.GetProperty("scores").EnumerateArray().Select(e => (float)e.GetDouble())];
+    int[] linShape = [.. linDoc.RootElement.GetProperty("shape").EnumerateArray().Select(e => e.GetInt32())];
     foreach (ArithmeticMode mode in new[] { ArithmeticMode.Fast, ArithmeticMode.Exact })
     {
-        using Model m = Model.Load(Open(stem + ".onnx"), new ModelOptions { Mode = mode });
+        using Model linModel = Model.Load(Open(stem + ".onnx"), new ModelOptions { Mode = mode });
         bool labelsEqual;
         if (stringLabels)
         {
-            string[] want = [.. doc.RootElement.GetProperty("labels").EnumerateArray().Select(e => e.GetString()!)];
-            labelsEqual = m.RunStrings<float>(input, shape, m.Session.Outputs[0].Name).AsSpan().SequenceEqual(want);
+            string[] linWant = [.. linDoc.RootElement.GetProperty("labels").EnumerateArray().Select(e => e.GetString()!)];
+            labelsEqual = linModel.RunStrings<float>(linInput, linShape, linModel.Session.Outputs[0].Name).AsSpan().SequenceEqual(linWant);
         }
         else
         {
-            long[] want = [.. doc.RootElement.GetProperty("labels").EnumerateArray().Select(e => e.GetInt64())];
-            labelsEqual = m.Run<float, long>(input, shape, m.Session.Outputs[0].Name).AsSpan().SequenceEqual(want);
+            long[] linWant = [.. linDoc.RootElement.GetProperty("labels").EnumerateArray().Select(e => e.GetInt64())];
+            labelsEqual = linModel.Run<float, long>(linInput, linShape, linModel.Session.Outputs[0].Name).AsSpan().SequenceEqual(linWant);
         }
 
-        float[] got = m.Run<float, float>(input, shape, m.Session.Outputs[1].Name);
-        double worst = 0;
-        for (int i = 0; i < got.Length; i++)
+        float[] linGot = linModel.Run<float, float>(linInput, linShape, linModel.Session.Outputs[1].Name);
+        double linWorst = 0;
+        for (int i = 0; i < linGot.Length; i++)
         {
-            worst = Math.Max(worst, Math.Abs(got[i] - scores[i]));
+            linWorst = Math.Max(linWorst, Math.Abs(linGot[i] - linScores[i]));
         }
 
-        Console.WriteLine($"{mode}: {stem}, labels {(labelsEqual ? "equal" : "DIFFER")}, max score difference {worst:E2}");
-        if (!labelsEqual || got.Length != scores.Length || worst > 1e-5)
+        Console.WriteLine($"{mode}: {stem}, labels {(labelsEqual ? "equal" : "DIFFER")}, max score difference {linWorst:E2}");
+        if (!labelsEqual || linGot.Length != linScores.Length || linWorst > 1e-5)
         {
             return failure;
         }

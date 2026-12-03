@@ -409,6 +409,59 @@ public class LinearSvmOracleTests
         File.WriteAllText(file, sb.ToString());
     }
 
+    /// <summary>
+    /// With ONEMODEL_ML_HASH set to a file name, writes one SHA-256 line per case: the hash of every output of the case run in exact mode
+    /// (the cases exact mode refuses are marked) on the default kernel path with four threads. The files of different machines and
+    /// instruction-set settings must be equal. Does nothing otherwise.
+    /// </summary>
+    [Fact]
+    public void WritesTheOutputHashesWhenAsked()
+    {
+        string? file = Environment.GetEnvironmentVariable("ONEMODEL_ML_HASH");
+        if (string.IsNullOrEmpty(file))
+        {
+            return;
+        }
+
+        var lines = new List<string>();
+        foreach (Case c in Load())
+        {
+            if (ExpectNotExact(c))
+            {
+                lines.Add($"{c.Name} not exact");
+                continue;
+            }
+
+            Tensor[] got;
+            try
+            {
+                got = RunOne(c, ArithmeticMode.Exact, KernelPaths.Best(), 4);
+            }
+            catch (SessionException e) when (IsDeferred(e, c))
+            {
+                lines.Add($"{c.Name} deferred");
+                continue;
+            }
+
+            try
+            {
+                using var sha = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
+                foreach (Tensor t in got)
+                {
+                    sha.AppendData(TensorTestHelpers.BytesOf(t));
+                }
+
+                lines.Add($"{c.Name} {Convert.ToHexString(sha.GetHashAndReset())}");
+            }
+            finally
+            {
+                DisposeAll(got);
+            }
+        }
+
+        File.WriteAllLines(file, lines);
+    }
+
     /// <summary>Steady-state runs on caller-owned buffers allocate nothing, on one thread and on several, for all four operators.</summary>
     [Theory]
     [InlineData("lincls_F8_C5_ml1", 1)]
