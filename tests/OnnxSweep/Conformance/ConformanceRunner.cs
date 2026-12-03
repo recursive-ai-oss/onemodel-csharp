@@ -249,7 +249,7 @@ public static class ConformanceRunner
     }
 
     // Element types the tensor layer has: everything else is a gap of type, however the failure would otherwise surface.
-    private static readonly HashSet<int> KnownElem = [1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 16];
+    private static readonly HashSet<int> KnownElem = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 16];
 
     private static string? TypeGap(IrGraph g)
     {
@@ -369,6 +369,18 @@ public static class ConformanceRunner
     private static bool SameValue(Tensor got, Tensor want, out string why)
     {
         why = "";
+        if (ModelValues.IsStrings(got) && ModelValues.IsStrings(want))
+        {
+            string[] gs = ModelValues.ReadStrings(got, out Shape gShape), ws = ModelValues.ReadStrings(want, out Shape wShape);
+            if (gShape != wShape || !gs.AsSpan().SequenceEqual(ws))
+            {
+                why = "the strings or their shape differ";
+                return false;
+            }
+
+            return true;
+        }
+
         bool gp = PackedValue.IsPacked(got), wp = PackedValue.IsPacked(want);
         if (!gp && !wp)
         {
@@ -435,6 +447,13 @@ public static class ConformanceRunner
 
             case TensorInfoKind.Optional:
                 return LoadOptional(data);
+            case TensorInfoKind.StringTensor:
+            {
+                TensorData t = OnnxImporter.LoadTensor(data);
+                string[] values = [.. t.Strings.Select(b => System.Text.Encoding.UTF8.GetString(b.Span))];
+                return ModelValues.Strings(values, t.Dims.Length == 0 ? [] : t.Dims.Select(d => checked((int)d)).ToArray());
+            }
+
             default:
                 return OnnxImporter.LoadTensor(data).ToTensor();
         }

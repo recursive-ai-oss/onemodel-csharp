@@ -134,6 +134,9 @@ internal static class OpTable
         .. LinearModelOps.Defs,
         .. SvmOps.Defs,
 
+        // ai.onnx.ml: preprocessing and encoders.
+        .. PreprocessOps.Defs,
+
         // Operators added for backend-test coverage.
         .. CoverageTable.All,
     ];
