@@ -657,7 +657,7 @@ internal sealed class CompiledGraph : IDisposable
 
         if (t.Kind == IrTypeKind.Tensor && t.ElemType == 8)
         {
-            return new TensorInfo(v.Name, DType.U8, [], false, TensorInfoKind.StringTensor);
+            return new TensorInfo(v.Name, DType.U8, [], false, TensorInfoKind.StringTensor) { StringDims = t.HasShape ? t.Dims : [], HasStringShape = t.HasShape };
         }
 
         if (t.Kind != IrTypeKind.Tensor)

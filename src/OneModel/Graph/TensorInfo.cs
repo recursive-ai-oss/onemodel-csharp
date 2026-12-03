@@ -16,6 +16,15 @@ public sealed record TensorInfo(string Name, DType DType, ImmutableArray<IrDim> 
     /// <summary>The number of dimensions, or -1 when the model declares no shape.</summary>
     public int Rank => HasShape ? Dims.Length : -1;
 
+    /// <summary>
+    /// For a <see cref="TensorInfoKind.StringTensor"/> input, the extents the model declares for the strings (the value itself travels as a rank-1 byte
+    /// tensor, so <see cref="Dims"/> stays empty). Default (empty) when the model declares none or this is not a string tensor.
+    /// </summary>
+    public ImmutableArray<IrDim> StringDims { get; init; }
+
+    /// <summary>Whether <see cref="StringDims"/> holds a declared shape.</summary>
+    public bool HasStringShape { get; init; }
+
     // The generated text would print the dimension array's type name; this prints `x: F32[N, 16]` (an open extent is its name, or ?).
     private bool PrintMembers(System.Text.StringBuilder builder)
     {

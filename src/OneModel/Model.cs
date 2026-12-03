@@ -455,6 +455,34 @@ public sealed class Model : IDisposable
         }
     }
 
+    /// <summary>
+    /// Runs a model that has several inputs, possibly of mixed kinds (numbers, integers, strings): the route for a scikit-learn
+    /// <c>ColumnTransformer</c> pipeline exported with one input per column group. The outputs are read by name from the result.
+    /// </summary>
+    /// <param name="inputs">Every model input by name; see <see cref="ModelInputs"/>. Read, not kept.</param>
+    /// <param name="outputNames">The outputs wanted; null (the default) asks for all of them in graph order.</param>
+    /// <returns>The outputs, owned by the returned object; dispose it when the values have been read.</returns>
+    /// <exception cref="SessionException">An input is missing, unknown, of the wrong type or shape (<see cref="SessionErrorKind.InvalidInput"/>), or an operator cannot handle these shapes.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="inputs"/> is null.</exception>
+    /// <exception cref="ObjectDisposedException">The model was disposed.</exception>
+    public ModelOutputs Run(ModelInputs inputs, IReadOnlyList<string>? outputNames = null)
+    {
+        ArgumentNullException.ThrowIfNull(inputs);
+        var created = new List<Tensor>();
+        try
+        {
+            Dictionary<string, Tensor> named = inputs.Build(Session.Inputs, created);
+            return new ModelOutputs(Session.Run(named, outputNames));
+        }
+        finally
+        {
+            foreach (Tensor t in created)
+            {
+                t.Dispose();
+            }
+        }
+    }
+
     /// <summary>Releases the model's weights once every run in progress has finished.</summary>
     public void Dispose() => Session.Dispose();
 }
