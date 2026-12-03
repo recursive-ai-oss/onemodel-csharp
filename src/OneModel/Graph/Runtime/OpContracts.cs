@@ -148,6 +148,13 @@ internal abstract class OpKernel : IDisposable
     /// </summary>
     public virtual bool OutputIsText(int output) => false;
 
+    /// <summary>
+    /// True when the kernel reads packed string tensors itself (StringConcat, the text wrapper of Reshape or Gather, ...). The session
+    /// refuses to feed a string tensor to any other kernel, and shapes a node that gets one at run time, because a string tensor's
+    /// element count and shape are inside its bytes.
+    /// </summary>
+    public virtual bool AcceptsText => false;
+
     /// <summary>States the element type and shape of every output for the input types and shapes in <paramref name="ctx"/>.</summary>
     public abstract void Infer(InferContext ctx);
 

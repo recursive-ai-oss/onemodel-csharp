@@ -1,6 +1,7 @@
 using RecursiveAI.OneModel.Graph.Operators.Elementwise;
 using RecursiveAI.OneModel.Graph.Operators.Ml;
 using RecursiveAI.OneModel.Graph.Operators.Quant;
+using RecursiveAI.OneModel.Graph.Operators.Text;
 
 namespace RecursiveAI.OneModel.Graph.Operators;
 
@@ -131,6 +132,9 @@ internal static class OpTable
 
         // ai.onnx.ml: tree ensembles (opsets 1, 3 and 5) and ZipMap (a typed refusal).
         .. TreeEnsembleOps.Defs,
+
+        // String operators (StringConcat, StringNormalizer, StringSplit, RegexFullMatch, TfIdfVectorizer) and com.microsoft Tokenizer.
+        .. TextOps.Defs,
 
         // Operators added for backend-test coverage.
         .. CoverageTable.All,

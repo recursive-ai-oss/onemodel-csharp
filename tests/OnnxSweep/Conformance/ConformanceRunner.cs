@@ -249,7 +249,7 @@ public static class ConformanceRunner
     }
 
     // Element types the tensor layer has: everything else is a gap of type, however the failure would otherwise surface.
-    private static readonly HashSet<int> KnownElem = [1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 16];
+    private static readonly HashSet<int> KnownElem = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 16];
 
     private static string? TypeGap(IrGraph g)
     {
@@ -369,6 +369,33 @@ public static class ConformanceRunner
     private static bool SameValue(Tensor got, Tensor want, out string why)
     {
         why = "";
+        if (ModelValues.IsStrings(got) || ModelValues.IsStrings(want))
+        {
+            if (!(ModelValues.IsStrings(got) && ModelValues.IsStrings(want)))
+            {
+                why = "a string tensor against another kind of value";
+                return false;
+            }
+
+            string[] gs = ModelValues.ReadStrings(got, out Shape gShape), ws = ModelValues.ReadStrings(want, out Shape wShape);
+            if (gShape != wShape)
+            {
+                why = $"shape {gShape} vs {wShape}";
+                return false;
+            }
+
+            for (int i = 0; i < gs.Length; i++)
+            {
+                if (!string.Equals(gs[i], ws[i], StringComparison.Ordinal))
+                {
+                    why = $"element {i}: got '{gs[i]}', want '{ws[i]}'";
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
         bool gp = PackedValue.IsPacked(got), wp = PackedValue.IsPacked(want);
         if (!gp && !wp)
         {
@@ -435,6 +462,12 @@ public static class ConformanceRunner
 
             case TensorInfoKind.Optional:
                 return LoadOptional(data);
+            case TensorInfoKind.StringTensor:
+            {
+                TensorData td = OnnxImporter.LoadTensor(data);
+                return ModelValues.Strings([.. td.Strings.Select(b => Encoding.UTF8.GetString(b.Span))], [.. td.Dims.Select(d => (int)d)]);
+            }
+
             default:
                 return OnnxImporter.LoadTensor(data).ToTensor();
         }

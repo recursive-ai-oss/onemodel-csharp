@@ -207,7 +207,8 @@ internal sealed class WhereOp : OpKernel
 /// <summary>Cast: converts every element to the type named by the attribute <c>to</c>. The rules are in <see cref="CastKernel"/>.</summary>
 internal sealed class CastOp : OpKernel
 {
-    public static readonly OpDef Def = new("Cast", 6, int.MaxValue, static n => new CastOp(ReadTarget(n)));
+    // Casting to string is the text kernel's job: strings are packed values the numeric cast cannot write.
+    public static readonly OpDef Def = new("Cast", 6, int.MaxValue, static n => n.GetInt("to", 0) == 8 ? new Text.TextCastKernel(n) : new CastOp(ReadTarget(n)));
 
     private readonly DType _to;
 

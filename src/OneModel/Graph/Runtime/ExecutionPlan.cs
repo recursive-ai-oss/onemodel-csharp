@@ -311,7 +311,7 @@ internal sealed class ExecutionPlan : IDisposable
     private void ShapeNode(CompiledNode node, InferContext ictx, Arena scratch, List<PlanStep> steps)
     {
         OpKernel k = node.Kernel;
-        bool anyDynamic = false;
+        bool anyDynamic = node.HasTextInput;
         foreach (int id in node.Inputs)
         {
             if (id < 0)

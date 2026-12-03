@@ -25,6 +25,9 @@ internal sealed class CompiledNode
     public int[] Inputs { get; }
 
     public int[] Outputs { get; }
+
+    /// <summary>True when some input is a string tensor or a sequence of maps; such a node is shaped at run time, as its inputs'' shapes are inside their bytes.</summary>
+    public bool HasTextInput { get; init; }
 }
 
 /// <summary>
@@ -327,7 +330,7 @@ internal sealed class CompiledGraph : IDisposable
 
         OutputIds = [.. outputIds];
         Outputs = [.. outputInfos];
-        CheckTextValues(all);
+        CheckTextValues(all, nodes);
 
         // Weights: only those a kept node or an output reads.
         var used = new HashSet<int>();
@@ -562,7 +565,7 @@ internal sealed class CompiledGraph : IDisposable
     // String tensors and sequences of maps are opaque bytes to the plan, so a numeric kernel handed one would read garbage without any
     // error. Follow them from where they enter (string inputs and initializers, the kernels that make them) and refuse any operator
     // other than Identity that would receive one.
-    private void CheckTextValues(IrValue[] all)
+    private void CheckTextValues(IrValue[] all, List<CompiledNode> nodes)
     {
         var text = new HashSet<int>();
         for (int i = 0; i < InputIds.Length; i++)
@@ -581,30 +584,51 @@ internal sealed class CompiledGraph : IDisposable
             }
         }
 
-        foreach (CompiledNode n in Nodes)
+        for (int ni = 0; ni < nodes.Count; ni++)
         {
+            CompiledNode n = nodes[ni];
+            var mask = new bool[n.Inputs.Length];
             bool anyText = false;
-            foreach (int id in n.Inputs)
+            for (int i = 0; i < mask.Length; i++)
             {
-                anyText |= id >= 0 && text.Contains(id);
+                mask[i] = n.Inputs[i] >= 0 && text.Contains(n.Inputs[i]);
+                anyText |= mask[i];
             }
 
-            if (anyText && !(n.Info.Ir.IsDefaultDomain && n.Info.OpType == "Identity"))
+            bool identity = n.Info.Ir.IsDefaultDomain && n.Info.OpType == "Identity";
+            if (!n.Kernel.AcceptsText && !identity)
             {
-                string op = (n.Info.Ir.IsDefaultDomain ? "" : n.Info.Ir.Domain + ".") + n.Info.OpType;
-                throw new SessionException(SessionErrorKind.UnsupportedOperator,
-                    $"{n.Info.Describe()}: this operator cannot take strings or maps (they are only carried through Identity and the tree operators' outputs).",
-                    n.Info.Name, [op]);
+                // Operators that move, select or compare elements run on strings through a wrapper; one that makes strings from
+                // numbers (Cast to string) is swapped for its text kernel. Any other operator would read the packed bytes as numbers.
+                OpKernel? swap = n.Info.Ir.IsDefaultDomain ? Operators.Text.TextOps.Adapt(n.Info, n.Kernel, mask) : null;
+                if (swap is not null)
+                {
+                    _kernels.Add(swap);
+                    n = nodes[ni] = new CompiledNode(n.Info, swap, n.Inputs, n.Outputs) { HasTextInput = anyText };
+                }
+                else if (anyText)
+                {
+                    string op = (n.Info.Ir.IsDefaultDomain ? "" : n.Info.Ir.Domain + ".") + n.Info.OpType;
+                    throw new SessionException(SessionErrorKind.UnsupportedOperator,
+                        $"{n.Info.Describe()}: this operator cannot take strings or maps (strings go through the string operators, the data-movement operators, Equal, Cast and the ai.onnx.ml operators that take them).",
+                        n.Info.Name, [op]);
+                }
+            }
+            else if (anyText)
+            {
+                n = nodes[ni] = new CompiledNode(n.Info, n.Kernel, n.Inputs, n.Outputs) { HasTextInput = true };
             }
 
             for (int o = 0; o < n.Outputs.Length; o++)
             {
-                if (n.Outputs[o] >= 0 && (anyText || n.Kernel.OutputIsText(o)))
+                if (n.Outputs[o] >= 0 && ((identity && anyText) || n.Kernel.OutputIsText(o)))
                 {
                     text.Add(n.Outputs[o]);
                 }
             }
         }
+
+        Nodes = [.. nodes];
     }
 
     // A string initializer is held as a packed string tensor, which only string-aware kernels read.
