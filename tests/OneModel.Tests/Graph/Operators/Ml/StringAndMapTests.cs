@@ -192,15 +192,14 @@ public class StringAndMapTests
     public void OperatorsThatCannotReadStringsRefuseThemAtCreation()
     {
         // a string input meeting a numeric operator
-        byte[] onInput = new ModelBuilder().Input("S", 8, "N").Output("Y", 6, "N").Node("Cast", ["S"], ["Y"], ("to", 6L)).Build();
+        byte[] onInput = new ModelBuilder().Input("S", 8, "N").Output("Y", 1, "N").Node("Abs", ["S"], ["Y"]).Build();
         SessionException e = Refused(() => Session.Load(onInput));
-        Assert.Equal(SessionErrorKind.UnsupportedOperator, e.Kind);
-        Assert.Contains("Cast", e.Operators);
+        Assert.Contains("cannot take strings", e.Message, StringComparison.Ordinal);
 
         // the string labels of a classifier, one step along
         var b = new ModelBuilder().ExtraOpset(Ml, 1).Input("X", 1, "N", 2).Output("Y", 7, "N").Output("Z", 1, "N", 2);
         byte[] onLabels = b.DomainNode(Ml, "TreeEnsembleClassifier", ["X"], ["L", "Z"], ClassifierAttributes(("classlabels_strings", NoYes)))
-            .Node("Identity", ["L"], ["M"]).Node("Cast", ["M"], ["Y"], ("to", 7L)).Build();
+            .Node("Identity", ["L"], ["M"]).Node("Neg", ["M"], ["Y"]).Build();
         e = Refused(() => Session.Load(onLabels));
         Assert.Contains("cannot take strings", e.Message, StringComparison.Ordinal);
 

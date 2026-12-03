@@ -629,6 +629,29 @@ foreach (ArithmeticMode gm in new[] { ArithmeticMode.Fast, ArithmeticMode.Exact 
     }
 }
 
+{
+    // String operators (regular expressions, the longest-match tokenizer, normalizer, split, concat) and a string Reshape, in both modes.
+    foreach (ArithmeticMode mode in new[] { ArithmeticMode.Fast, ArithmeticMode.Exact })
+    {
+        using Model tm = Model.Load(Open("text_smoke.onnx"), new ModelOptions { Mode = mode });
+        using var ti = new ModelInputs();
+        ti.Add("x", ["abc", "a1"]);
+        using ModelOutputs to = tm.Run(ti);
+        bool ok = to.Values<bool>("matches").AsSpan().SequenceEqual([true, false])
+            && to.Strings("tokens").AsSpan().SequenceEqual(["ab", "a"])
+            && to.Strings("joined").AsSpan().SequenceEqual(["abcabc", "a1a1"])
+            && to.Strings("upper").AsSpan().SequenceEqual(["ABC", "A1"])
+            && to.Strings("pieces").AsSpan().SequenceEqual(["a", "c", "a1", ""])
+            && to.Int64s("counts").AsSpan().SequenceEqual([2L, 1L])
+            && to.Strings("column").AsSpan().SequenceEqual(["abc", "a1"]);
+        Console.WriteLine($"{mode}: string operators {(ok ? "equal" : "DIFFER")}");
+        if (!ok)
+        {
+            return 14;
+        }
+    }
+}
+
 TensorCompute.Mode = ArithmeticMode.Fast;
 return 0;
 
