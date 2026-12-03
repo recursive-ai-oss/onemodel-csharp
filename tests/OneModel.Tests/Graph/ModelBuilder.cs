@@ -53,6 +53,25 @@ internal sealed class ModelBuilder
         return this;
     }
 
+    /// <summary>Declares a graph input that is a map from <paramref name="keyType"/> (7 int64, 8 string) to a tensor of <paramref name="valueType"/>, as scikit-learn's DictVectorizer exports it.</summary>
+    public ModelBuilder MapInput(string name, int keyType, int valueType)
+    {
+        var value = new Msg();
+        var valueTensor = new Msg();
+        valueTensor.Varint(1, (ulong)valueType);
+        value.Bytes(1, valueTensor.ToArray());
+        var map = new Msg();
+        map.Varint(1, (ulong)keyType);
+        map.Bytes(2, value.ToArray());
+        var type = new Msg();
+        type.Bytes(5, map.ToArray());
+        var vi = new Msg();
+        vi.String(1, name);
+        vi.Bytes(2, type.ToArray());
+        _inputs.Add(vi.ToArray());
+        return this;
+    }
+
     /// <summary>Adds a string initializer (UTF-8 elements in string_data).</summary>
     public ModelBuilder StringInitializer(string name, string[] values, params long[] dims)
     {
@@ -231,6 +250,24 @@ internal sealed class ModelBuilder
         }
 
         return new TensorValue(Tensor(name, 7, dims, raw));
+    }
+
+    /// <summary>A 1-D tensor attribute value of any numeric element type from its little-endian bytes.</summary>
+    public static TensorValue RawTensor(string name, int elemType, long[] dims, byte[] raw) => new(Tensor(name, elemType, dims, raw));
+
+    /// <summary>A 1-D string tensor attribute value.</summary>
+    public static TensorValue StringTensor(string name, string[] values)
+    {
+        var t = new Msg();
+        t.Varint(1, (ulong)values.Length);
+        t.Varint(2, 8);
+        foreach (string v in values)
+        {
+            t.String(6, v);
+        }
+
+        t.String(8, name);
+        return new TensorValue(t.ToArray());
     }
 
     public byte[] Build()

@@ -24,6 +24,9 @@ public enum TensorInfoKind
 
     /// <summary>An ONNX sequence of maps (what ZipMap produces), carried as a <see cref="PackedValue"/> (read it with <see cref="ModelValues"/>).</summary>
     SequenceOfMaps = 4,
+
+    /// <summary>A single map (a dictionary) from integer or string keys to numbers or strings, carried as a <see cref="PackedValue"/> (make it with <see cref="ModelValues.Map{TKey, TValue}"/>); what <c>DictVectorizer</c> and <c>CastMap</c> take.</summary>
+    Map = 5,
 }
 
 /// <summary>What a packed value holds.</summary>
@@ -47,6 +50,9 @@ public enum PackedKind
 
     /// <summary>A sequence of maps from one shared set of keys (int64 or string) to float32 values: what ZipMap produces (see <see cref="ModelValues"/>).</summary>
     MapSequence = 5,
+
+    /// <summary>One map from int64 or string keys to float32, float64, int64 or string values, with any keys (see <see cref="ModelValues.Map{TKey, TValue}"/>).</summary>
+    Map = 6,
 }
 
 /// <summary>
@@ -60,8 +66,8 @@ public enum PackedKind
 /// a tensor has the same tensor record without the count. A string tensor (tag 4) is one byte of rank, rank int32 extents, one int32
 /// byte length per element and then the elements' UTF-8 bytes back to back. A map sequence (tag 5) is one byte of key type (7 int64,
 /// 8 string), an int32 row count, an int32 key count K, the K keys (int64, or K int32 lengths and then the bytes) and rows x K float32
-/// values, row-major; every map of the sequence has the same keys, which is all ZipMap can make. The layout is internal to the
-/// library and may change.
+/// values, row-major; every map of the sequence has the same keys, which is all ZipMap can make. A single map (tag 6) is one byte of key
+/// type, one byte of value type, an int32 entry count, the keys and then the values. The layout is internal to the library and may change.
 /// </remarks>
 [Experimental("ONEMODEL0001")]
 public static class PackedValue
@@ -94,7 +100,7 @@ public static class PackedValue
         }
 
         ReadOnlySpan<byte> b = value.Data<byte>();
-        return b.Slice(0, 4).SequenceEqual(Magic) && b[4] <= (byte)PackedKind.MapSequence;
+        return b.Slice(0, 4).SequenceEqual(Magic) && b[4] <= (byte)PackedKind.Map;
     }
 
     /// <summary>What <paramref name="value"/> holds.</summary>
@@ -125,6 +131,7 @@ public static class PackedValue
                 return [];
             case PackedKind.StringTensor:
             case PackedKind.MapSequence:
+            case PackedKind.Map:
                 throw new ArgumentException($"The packed value holds {kind}, not tensors; read it with ModelValues.", nameof(value));
             case PackedKind.OptionalTensor:
                 count = 1;

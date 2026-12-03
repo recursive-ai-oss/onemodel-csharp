@@ -565,11 +565,18 @@ internal sealed class CompiledGraph : IDisposable
     private void CheckTextValues(IrValue[] all)
     {
         var text = new HashSet<int>();
+
+        // Maps whose values are numbers: reading one is not reading strings, so a kernel's output does not turn into strings because of it.
+        var numericMaps = new HashSet<int>();
         for (int i = 0; i < InputIds.Length; i++)
         {
-            if (Inputs[i].Kind is TensorInfoKind.StringTensor or TensorInfoKind.SequenceOfMaps)
+            if (Inputs[i].Kind is TensorInfoKind.StringTensor or TensorInfoKind.SequenceOfMaps or TensorInfoKind.Map)
             {
                 text.Add(InputIds[i]);
+                if (Inputs[i].Kind == TensorInfoKind.Map && all[InputIds[i]].Type?.Inner is not { Kind: IrTypeKind.Tensor, ElemType: 8 })
+                {
+                    numericMaps.Add(InputIds[i]);
+                }
             }
         }
 
@@ -583,25 +590,40 @@ internal sealed class CompiledGraph : IDisposable
 
         foreach (CompiledNode n in Nodes)
         {
-            bool anyText = false;
+            bool anyText = false, anyStrings = false;
             foreach (int id in n.Inputs)
             {
-                anyText |= id >= 0 && text.Contains(id);
+                if (id >= 0 && text.Contains(id))
+                {
+                    anyText = true;
+                    anyStrings |= !numericMaps.Contains(id);
+                }
             }
 
-            if (anyText && !(n.Info.Ir.IsDefaultDomain && n.Info.OpType == "Identity"))
+            bool identity = n.Info.Ir.IsDefaultDomain && n.Info.OpType == "Identity";
+            if (anyText && !identity && !n.Kernel.AcceptsText)
             {
                 string op = (n.Info.Ir.IsDefaultDomain ? "" : n.Info.Ir.Domain + ".") + n.Info.OpType;
                 throw new SessionException(SessionErrorKind.UnsupportedOperator,
-                    $"{n.Info.Describe()}: this operator cannot take strings or maps (they are only carried through Identity and the tree operators' outputs).",
+                    $"{n.Info.Describe()}: this operator cannot take strings or maps (they are only carried through Identity, the tree operators' outputs and the operators that read them).",
                     n.Info.Name, [op]);
             }
 
             for (int o = 0; o < n.Outputs.Length; o++)
             {
-                if (n.Outputs[o] >= 0 && (anyText || n.Kernel.OutputIsText(o)))
+                if (n.Outputs[o] < 0)
+                {
+                    continue;
+                }
+
+                bool outText = n.Kernel.AcceptsText ? n.Kernel.OutputIsText(o, anyStrings) : anyText || n.Kernel.OutputIsText(o);
+                if (outText)
                 {
                     text.Add(n.Outputs[o]);
+                    if (identity && n.Inputs[0] >= 0 && numericMaps.Contains(n.Inputs[0]))
+                    {
+                        numericMaps.Add(n.Outputs[o]);
+                    }
                 }
             }
         }
@@ -622,6 +644,11 @@ internal sealed class CompiledGraph : IDisposable
             }
 
             throw new SessionException(SessionErrorKind.InvalidModel, $"Graph {what} '{v.Name}' declares no type.");
+        }
+
+        if (t.Kind == IrTypeKind.Map)
+        {
+            return new TensorInfo(v.Name, DType.U8, [], false, TensorInfoKind.Map);
         }
 
         if (t.Kind is IrTypeKind.Sequence or IrTypeKind.Optional)

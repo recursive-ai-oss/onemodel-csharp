@@ -2,6 +2,14 @@
 
 All notable changes are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- `ai.onnx.ml` preprocessing and encoders: `Scaler`, `Normalizer` (MAX, L1, L2), `Binarizer`, `Imputer`, `FeatureVectorizer`, `ArrayFeatureExtractor` (numeric and string), `OneHotEncoder` (integer and string categories), `LabelEncoder` (opsets 1, 2 and 4, including tensor attributes and string, int64, int32, int16, float and double keys and values), `CategoryMapper`, `DictVectorizer` and `CastMap`. They are what scikit-learn's `StandardScaler`, `MinMaxScaler`, `MaxAbsScaler`, `RobustScaler`, `Normalizer`, `Binarizer`, `SimpleImputer`, `OneHotEncoder`, `OrdinalEncoder`, `LabelEncoder`, `DictVectorizer`, `ColumnTransformer` and similar export through skl2onnx with default options. All are exact (no fused multiply-add) and give the same bits in both modes on every kernel path and thread count.
+- Maps as session inputs: `ModelValues.Map<TKey, TValue>`, `ModelValues.IsMap`, `ModelValues.ReadMap<TKey, TValue>`, `TensorInfoKind.Map` and `PackedKind.Map` (one map with any key set; keys `long` or `string`, values `float`, `double`, `long` or `string`), and `Model.RunMap<TKey, TValue, TOut>` for a model whose one input is a map, as a `DictVectorizer` pipeline exports.
+- The conformance runner reads and compares string tensors; the `ai.onnx.ml` backend cases for `ArrayFeatureExtractor`, `Binarizer` and `LabelEncoder` pass in both modes.
+
 ## [1.4.0] - 2026-12-02
 
 Tree-ensemble models from scikit-learn, XGBoost and LightGBM load and run in pure managed code, exported with their default options, including string class labels and ZipMap probability maps. Additive: no breaking change, and results of every other operator are unchanged bit for bit. `RecursiveAI.OneModel.Training` and `RecursiveAI.OneModel.Gpu` have no changes of their own and move to 1.4.0 with it (the GPU package keeps these operators on the CPU).

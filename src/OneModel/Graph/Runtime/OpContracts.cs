@@ -148,6 +148,18 @@ internal abstract class OpKernel : IDisposable
     /// </summary>
     public virtual bool OutputIsText(int output) => false;
 
+    /// <summary>
+    /// As <see cref="OutputIsText(int)"/> for a kernel that reads text (<see cref="AcceptsText"/>) and whose output depends on its input:
+    /// <paramref name="inputsHaveStrings"/> is true when an input is a string tensor or a map with string values.
+    /// </summary>
+    public virtual bool OutputIsText(int output, bool inputsHaveStrings) => OutputIsText(output);
+
+    /// <summary>
+    /// True when this kernel reads string tensors and maps itself (its inputs may be packed values), so the session does not refuse them.
+    /// Such a kernel checks what it gets in <see cref="Run"/> and allocates its outputs there (<see cref="OutputsDataDependent"/>).
+    /// </summary>
+    public virtual bool AcceptsText => false;
+
     /// <summary>States the element type and shape of every output for the input types and shapes in <paramref name="ctx"/>.</summary>
     public abstract void Infer(InferContext ctx);
 

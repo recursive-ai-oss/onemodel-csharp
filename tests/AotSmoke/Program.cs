@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -131,6 +132,29 @@ foreach (ArithmeticMode mode in new[] { ArithmeticMode.Fast, ArithmeticMode.Exac
     if (!labels.AsSpan().SequenceEqual(treeLabels) || worst > 1e-5)
     {
         return 9;
+    }
+}
+
+// A scikit-learn pipeline that starts with a DictVectorizer: the map goes in through Model.RunMap and the numbers come out as
+// ONNX Runtime gave them, in both modes.
+using JsonDocument prepDoc = JsonDocument.Parse(Open("preprocess_smoke.json"));
+string[] prepKeys = [.. prepDoc.RootElement.GetProperty("keys").EnumerateArray().Select(e => e.GetString()!)];
+float[] prepValues = [.. prepDoc.RootElement.GetProperty("values").EnumerateArray().Select(e => (float)e.GetDouble())];
+float[] prepWant = [.. prepDoc.RootElement.GetProperty("output").EnumerateArray().Select(e => (float)e.GetDouble())];
+foreach (ArithmeticMode mode in new[] { ArithmeticMode.Fast, ArithmeticMode.Exact })
+{
+    using Model m = Model.Load(Open("preprocess_smoke.onnx"), new ModelOptions { Mode = mode });
+    float[] got = m.RunMap<string, float, float>(prepKeys.Select((k, i) => KeyValuePair.Create(k, prepValues[i])));
+    double worst = 0;
+    for (int i = 0; i < got.Length; i++)
+    {
+        worst = Math.Max(worst, Math.Abs(got[i] - prepWant[i]));
+    }
+
+    Console.WriteLine($"{mode}: DictVectorizer + StandardScaler, max difference {worst:E2}");
+    if (got.Length != prepWant.Length || worst > 1e-6)
+    {
+        return 40;
     }
 }
 

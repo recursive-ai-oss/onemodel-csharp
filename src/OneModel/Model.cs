@@ -455,6 +455,51 @@ public sealed class Model : IDisposable
         }
     }
 
+    /// <summary>
+    /// Runs a model whose one input is a map (scikit-learn's <c>DictVectorizer</c> exports one) and returns its one output.
+    /// </summary>
+    /// <typeparam name="TKey"><see cref="string"/> or <see cref="long"/>, the map's key type.</typeparam>
+    /// <typeparam name="TValue"><see cref="float"/>, <see cref="double"/>, <see cref="long"/> or <see cref="string"/>, the map's value type as the model declares it.</typeparam>
+    /// <typeparam name="TOut">Must match the model output's element type.</typeparam>
+    /// <param name="map">The key-value pairs.</param>
+    /// <param name="outputShape">The shape of the returned values.</param>
+    /// <returns>The output's values in row-major order.</returns>
+    /// <exception cref="SessionException">The model does not have exactly one input and one output, its input is not a map, the map's types differ from the input's, or the output holds another element type than <typeparamref name="TOut"/>.</exception>
+    /// <exception cref="ArgumentException">A key or value type is not supported.</exception>
+    public TOut[] RunMap<TKey, TValue, TOut>(IEnumerable<KeyValuePair<TKey, TValue>> map, out Shape outputShape)
+        where TKey : notnull
+        where TOut : unmanaged
+    {
+        if (Session.Inputs.Length != 1 || Session.Inputs[0].Kind != TensorInfoKind.Map)
+        {
+            throw new SessionException(SessionErrorKind.InvalidInput,
+                $"RunMap needs a model with one input that is a map; this model's inputs are {string.Join(", ", Session.Inputs.Select(i => i.ToString()))}.");
+        }
+
+        string outName = SingleOutput();
+        using Tensor input = ModelValues.Map(map);
+        using SessionOutputs outs = Session.Run(new Dictionary<string, Tensor> { [Session.Inputs[0].Name] = input }, [outName]);
+        Tensor o = outs[outName];
+        if (o.DType != DTypes.Of<TOut>() || Session.Outputs[0].Kind != TensorInfoKind.Tensor)
+        {
+            throw new SessionException(SessionErrorKind.InvalidInput, $"Output '{outName}' holds {o.DType}, not {DTypes.Of<TOut>()}.");
+        }
+
+        outputShape = o.Shape;
+        return o.ToArray<TOut>();
+    }
+
+    /// <summary>As <see cref="RunMap{TKey, TValue, TOut}(IEnumerable{KeyValuePair{TKey, TValue}}, out Shape)"/> without the shape.</summary>
+    /// <typeparam name="TKey"><see cref="string"/> or <see cref="long"/>.</typeparam>
+    /// <typeparam name="TValue">The map's value type.</typeparam>
+    /// <typeparam name="TOut">The output's element type.</typeparam>
+    /// <param name="map">The key-value pairs.</param>
+    /// <returns>The output's values in row-major order.</returns>
+    /// <exception cref="SessionException">As for the overload with the shape.</exception>
+    public TOut[] RunMap<TKey, TValue, TOut>(IEnumerable<KeyValuePair<TKey, TValue>> map)
+        where TKey : notnull
+        where TOut : unmanaged => RunMap<TKey, TValue, TOut>(map, out _);
+
     /// <summary>Releases the model's weights once every run in progress has finished.</summary>
     public void Dispose() => Session.Dispose();
 }
