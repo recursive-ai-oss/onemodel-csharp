@@ -149,9 +149,16 @@ internal abstract class OpKernel : IDisposable
     public virtual bool OutputIsText(int output) => false;
 
     /// <summary>
+    /// As <see cref="OutputIsText(int)"/> for a kernel that reads text (<see cref="AcceptsText"/>) and whose output depends on its input:
+    /// <paramref name="inputsHaveStrings"/> is true when an input is a string tensor or a map with string values.
+    /// </summary>
+    public virtual bool OutputIsText(int output, bool inputsHaveStrings) => OutputIsText(output);
+
+    /// <summary>
     /// True when the kernel reads packed string tensors itself (StringConcat, the text wrapper of Reshape or Gather, ...). The session
     /// refuses to feed a string tensor to any other kernel, and shapes a node that gets one at run time, because a string tensor's
     /// element count and shape are inside its bytes.
+    /// Such a kernel checks what it gets in <see cref="Run"/> and may allocate its outputs there (<see cref="OutputsDataDependent"/>).
     /// </summary>
     public virtual bool AcceptsText => false;
 

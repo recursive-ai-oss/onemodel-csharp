@@ -136,6 +136,9 @@ internal static class OpTable
         // String operators (StringConcat, StringNormalizer, StringSplit, RegexFullMatch, TfIdfVectorizer) and com.microsoft Tokenizer.
         .. TextOps.Defs,
 
+        // ai.onnx.ml: preprocessing and encoders.
+        .. PreprocessOps.Defs,
+
         // Operators added for backend-test coverage.
         .. CoverageTable.All,
     ];

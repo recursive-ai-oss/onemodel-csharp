@@ -568,11 +568,18 @@ internal sealed class CompiledGraph : IDisposable
     private void CheckTextValues(IrValue[] all, List<CompiledNode> nodes)
     {
         var text = new HashSet<int>();
+
+        // Maps whose values are numbers: reading one is not reading strings, so a kernel's output does not turn into strings because of it.
+        var numericMaps = new HashSet<int>();
         for (int i = 0; i < InputIds.Length; i++)
         {
-            if (Inputs[i].Kind is TensorInfoKind.StringTensor or TensorInfoKind.SequenceOfMaps)
+            if (Inputs[i].Kind is TensorInfoKind.StringTensor or TensorInfoKind.SequenceOfMaps or TensorInfoKind.Map)
             {
                 text.Add(InputIds[i]);
+                if (Inputs[i].Kind == TensorInfoKind.Map && all[InputIds[i]].Type?.Inner is not { Kind: IrTypeKind.Tensor, ElemType: 8 })
+                {
+                    numericMaps.Add(InputIds[i]);
+                }
             }
         }
 
@@ -588,11 +595,12 @@ internal sealed class CompiledGraph : IDisposable
         {
             CompiledNode n = nodes[ni];
             var mask = new bool[n.Inputs.Length];
-            bool anyText = false;
+            bool anyText = false, anyStrings = false;
             for (int i = 0; i < mask.Length; i++)
             {
                 mask[i] = n.Inputs[i] >= 0 && text.Contains(n.Inputs[i]);
                 anyText |= mask[i];
+                anyStrings |= mask[i] && !numericMaps.Contains(n.Inputs[i]);
             }
 
             bool identity = n.Info.Ir.IsDefaultDomain && n.Info.OpType == "Identity";
@@ -621,9 +629,19 @@ internal sealed class CompiledGraph : IDisposable
 
             for (int o = 0; o < n.Outputs.Length; o++)
             {
-                if (n.Outputs[o] >= 0 && ((identity && anyText) || n.Kernel.OutputIsText(o)))
+                if (n.Outputs[o] < 0)
+                {
+                    continue;
+                }
+
+                bool outText = n.Kernel.AcceptsText ? n.Kernel.OutputIsText(o, anyStrings) : (identity && anyText) || n.Kernel.OutputIsText(o);
+                if (outText)
                 {
                     text.Add(n.Outputs[o]);
+                    if (identity && n.Inputs[0] >= 0 && numericMaps.Contains(n.Inputs[0]))
+                    {
+                        numericMaps.Add(n.Outputs[o]);
+                    }
                 }
             }
         }
@@ -646,6 +664,11 @@ internal sealed class CompiledGraph : IDisposable
             }
 
             throw new SessionException(SessionErrorKind.InvalidModel, $"Graph {what} '{v.Name}' declares no type.");
+        }
+
+        if (t.Kind == IrTypeKind.Map)
+        {
+            return new TensorInfo(v.Name, DType.U8, [], false, TensorInfoKind.Map);
         }
 
         if (t.Kind is IrTypeKind.Sequence or IrTypeKind.Optional)

@@ -32,6 +32,33 @@ public static class ModelValues
     /// <summary>True when <paramref name="value"/> is a sequence of maps (what <c>ZipMap</c> returns).</summary>
     public static bool IsMaps(Tensor value) => PackedStrings.IsMaps(value);
 
+    /// <summary>
+    /// Makes a map (a dictionary) to pass as a session input whose type is <c>map(...)</c>: what <c>DictVectorizer</c> and <c>CastMap</c>
+    /// take (scikit-learn's <c>DictVectorizer</c> exports one).
+    /// </summary>
+    /// <typeparam name="TKey"><see cref="string"/> or <see cref="long"/>.</typeparam>
+    /// <typeparam name="TValue"><see cref="float"/>, <see cref="double"/>, <see cref="long"/> or <see cref="string"/>; it must be the value type the model's input declares.</typeparam>
+    /// <param name="entries">The key-value pairs, in any order. Strings may not be null; a key should appear once.</param>
+    /// <returns>A new tensor the caller disposes.</returns>
+    /// <exception cref="ArgumentException">A key or value type is not supported, a string is null, or the map takes more than 2 GiB.</exception>
+    public static Tensor Map<TKey, TValue>(IEnumerable<KeyValuePair<TKey, TValue>> entries)
+        where TKey : notnull =>
+        PackedMaps.Pack(entries ?? throw new ArgumentNullException(nameof(entries)));
+
+    /// <summary>True when <paramref name="value"/> is a single map made by <see cref="Map{TKey, TValue}"/>.</summary>
+    public static bool IsMap(Tensor value) => PackedMaps.IsMap(value);
+
+    /// <summary>Reads a single map made by <see cref="Map{TKey, TValue}"/>.</summary>
+    /// <typeparam name="TKey"><see cref="string"/> or <see cref="long"/>, the map's key type.</typeparam>
+    /// <typeparam name="TValue"><see cref="float"/>, <see cref="double"/>, <see cref="long"/> or <see cref="string"/>, the map's value type.</typeparam>
+    /// <param name="value">A map.</param>
+    /// <returns>A new dictionary.</returns>
+    /// <exception cref="ArgumentException">The tensor is not a map, or its key or value type differs from the one asked for.</exception>
+    /// <exception cref="FormatException">The bytes are cut short or inconsistent.</exception>
+    public static Dictionary<TKey, TValue> ReadMap<TKey, TValue>(Tensor value)
+        where TKey : notnull =>
+        PackedMaps.Read<TKey, TValue>(value);
+
     /// <summary>Reads a tensor of strings.</summary>
     /// <param name="value">A string tensor.</param>
     /// <returns>The strings in row-major order.</returns>

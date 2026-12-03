@@ -464,8 +464,9 @@ public static class ConformanceRunner
                 return LoadOptional(data);
             case TensorInfoKind.StringTensor:
             {
-                TensorData td = OnnxImporter.LoadTensor(data);
-                return ModelValues.Strings([.. td.Strings.Select(b => Encoding.UTF8.GetString(b.Span))], [.. td.Dims.Select(d => (int)d)]);
+                TensorData t = OnnxImporter.LoadTensor(data);
+                string[] values = [.. t.Strings.Select(b => System.Text.Encoding.UTF8.GetString(b.Span))];
+                return ModelValues.Strings(values, t.Dims.Length == 0 ? [] : t.Dims.Select(d => checked((int)d)).ToArray());
             }
 
             default:
