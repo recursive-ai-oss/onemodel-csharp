@@ -40,3 +40,76 @@ jobs:
           dotnet build src/OneModel.Gpu -c Release --no-restore
       - name: Test
         run: dotnet test --project tests/OneModel.Tests -c Release --no-build
+
+  build-linux-arm64:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Build output goes outside the checkout, as it does locally; the runner context is only available inside steps.
+      - name: Artifacts directory
+        shell: bash
+        run: echo "ONEMODEL_ARTIFACTS=$RUNNER_TEMP/artifacts" >> "$GITHUB_ENV"
+      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+        with:
+          global-json-file: global.json
+      # The browser-wasm project needs a workload, so it is built in the wasm job; everything else builds here.
+      - name: Restore
+        shell: bash
+        run: |
+          for p in tests/OneModel.Tests tests/OneModel.Gpu.Tests tests/AotSmoke tests/GpuAotSmoke tests/GuideSamples bench/Micro fuzz/OneModel.Fuzz; do dotnet restore "$p"; done
+      - name: Build and test (Release, then Checked)
+        shell: bash
+        run: |
+          for c in Release Checked; do
+            for p in tests/OneModel.Tests tests/OneModel.Gpu.Tests tests/AotSmoke tests/GpuAotSmoke tests/GuideSamples bench/Micro fuzz/OneModel.Fuzz; do dotnet build "$p" -c "$c" --no-restore; done
+            dotnet test --project tests/OneModel.Tests -c "$c" --no-build
+            dotnet build src/OneModel.Gpu -c "$c" --no-restore
+          done
+      # The usage guide's code blocks are copied from tests/GuideSamples; they must be current and the samples must run.
+      - name: Guide examples run
+        shell: bash
+        run: dotnet run --no-build -c Release --project tests/GuideSamples -- testdata/graphs
+      # Exact mode promises the same bits on every OS and CPU: the hashes are committed, so any runner that differs fails.
+      - name: Exact-mode golden hashes (JIT)
+        shell: bash
+        run: |
+          dotnet publish tools/GoldenModels -c Release -o "$RUNNER_TEMP/golden"
+          APP="$RUNNER_TEMP/golden/GoldenModels.dll" tools/golden_ci.sh jit
+          ONEMODEL_THREADS=1 APP="$RUNNER_TEMP/golden/GoldenModels.dll" tools/golden_ci.sh jit
+          DOTNET_EnableHWIntrinsic=0 APP="$RUNNER_TEMP/golden/GoldenModels.dll" tools/golden_ci.sh jit
+
+  aot-linux-arm64:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Artifacts directory
+        shell: bash
+        run: echo "ONEMODEL_ARTIFACTS=$RUNNER_TEMP/artifacts" >> "$GITHUB_ENV"
+      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+        with:
+          global-json-file: global.json
+      - name: Native AOT toolchain
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang zlib1g-dev
+      - name: Publish AOT smoke app (warnings are errors)
+        shell: bash
+        run: dotnet publish tests/AotSmoke -c Release -r linux-arm64 -o "$RUNNER_TEMP/smoke" -warnaserror
+      # Only the GPU package's NativeAOT publish: the runners have no GPU, so the run is in the gpu job of the self-hosted matrix.
+      - name: Publish the GPU smoke app (warnings are errors)
+        shell: bash
+        run: dotnet publish tests/GpuAotSmoke -c Release -r linux-arm64 -o "$RUNNER_TEMP/gpu-smoke" -warnaserror
+      - name: Run AOT smoke app
+        shell: bash
+        run: |
+          # The app exits non-zero on any failed check; its first line is a fixed self-check hash.
+          out=$("$RUNNER_TEMP/smoke/AotSmoke")
+          echo "$out"
+          grep -qx 'self-check 4242dc5249c33625' <<< "$out"
+      - name: Exact-mode golden hashes (NativeAOT)
+        shell: bash
+        run: |
+          dotnet publish tools/GoldenModels -c Release -r linux-arm64 -p:PublishAot=true -o "$RUNNER_TEMP/golden-aot"
+          APP="$RUNNER_TEMP/golden-aot/GoldenModels" tools/golden_ci.sh aot
