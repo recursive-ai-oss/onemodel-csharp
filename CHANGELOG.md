@@ -4,6 +4,10 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-03
+
+The whole `ai.onnx.ml` domain runs, and scikit-learn pipelines exported by skl2onnx and onnxmltools with their default options load and run end to end, ColumnTransformer pipelines with string columns included: scalers, imputers, encoders, linear models, support vector machines, text vectorizers and dictionary inputs, checked against ONNX Runtime. Strings now travel through the default domain's data-movement operators, and the string operators are implemented. Additive: no breaking change, and results of every other operator are unchanged bit for bit. `RecursiveAI.OneModel.Training` and `RecursiveAI.OneModel.Gpu` have no changes of their own and move to 1.5.0 with it (the GPU package keeps these operators on the CPU).
+
 ### Added
 
 - String tensors through the default domain: Reshape, Flatten, Squeeze, Unsqueeze, Concat, Gather, GatherElements, GatherND, Slice, Split, Transpose, Expand, Tile, Where, ScatterND, ScatterElements, Compress, ReverseSequence, DepthToSpace, SpaceToDepth, Equal, Shape, Size and Cast between strings and numbers accept string tensors, with the numeric operator's own broadcasting, axes and errors. Other operators still refuse them when the session is created, naming the operator.
