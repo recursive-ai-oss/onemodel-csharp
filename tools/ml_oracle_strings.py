@@ -30,10 +30,10 @@ TRACE = bool(__import__("os").environ.get("ORACLE_TRACE"))
 
 DT = {np.dtype(np.float32): "f32", np.dtype(np.float64): "f64", np.dtype(np.int32): "i32", np.dtype(np.int64): "i64", np.dtype(np.uint8): "u8",
       np.dtype(np.int8): "i8", np.dtype(np.int16): "i16", np.dtype(np.uint16): "u16", np.dtype(np.uint32): "u32", np.dtype(np.uint64): "u64",
-      np.dtype(np.bool_): "bool"}
+      np.dtype(np.bool_): "bool", np.dtype(np.float16): "f16"}
 ET = {np.dtype(np.float32): T.FLOAT, np.dtype(np.float64): T.DOUBLE, np.dtype(np.int32): T.INT32, np.dtype(np.int64): T.INT64,
       np.dtype(np.uint8): T.UINT8, np.dtype(np.int8): T.INT8, np.dtype(np.int16): T.INT16, np.dtype(np.uint16): T.UINT16,
-      np.dtype(np.uint32): T.UINT32, np.dtype(np.uint64): T.UINT64, np.dtype(np.bool_): T.BOOL}
+      np.dtype(np.uint32): T.UINT32, np.dtype(np.uint64): T.UINT64, np.dtype(np.bool_): T.BOOL, np.dtype(np.float16): T.FLOAT16}
 
 
 def S(*rows):
@@ -59,9 +59,12 @@ def make(op, inputs, n_out=1, domain="", opset=21, init=None, **attrs):
     outs = [f"y{i}" for i in range(n_out)]
     node = helper.make_node(op, list(inputs) + list(init), outs, domain=domain, **attrs)
     g = helper.make_graph(
-        [node], "g", [helper.make_tensor_value_info(k, etype(v), None) for k, v in inputs.items()],
+        [node], "g", [helper.make_tensor_value_info(k, etype(v), [] if np.asarray(v).ndim == 0 else None) for k, v in inputs.items()],
         [helper.make_tensor_value_info(o, 0, None) for o in outs],
         initializer=[helper.make_tensor(k, etype(v), np.asarray(v).shape, [str(s) for s in np.asarray(v).reshape(-1)] if etype(v) == T.STRING else np.asarray(v).reshape(-1)) for k, v in init.items()])
+    for i in g.input:
+        if not i.type.tensor_type.HasField("shape") and np.asarray(inputs[i.name]).ndim == 0:
+            i.type.tensor_type.shape.SetInParent()  # a scalar: a declared shape with no dimensions
     for o in g.output:
         o.type.Clear()
     ops = [helper.make_opsetid("", opset)]
@@ -88,6 +91,9 @@ def add(name, model, feeds, tol=0.0):
     except Exception as e:
         print(f"skip {name}: {str(e).splitlines()[0][-110:]}", file=sys.stderr)
         return False
+    # Real exports type their outputs; declare what the reference runtime produced (element type only, no shape).
+    for gout, arr in zip(model.graph.output, outs):
+        gout.type.tensor_type.elem_type = etype(arr)
     cases.append({"name": name, "tol": tol, "model": base64.b64encode(model.SerializeToString()).decode(),
                   "inputs": {k: tensor(v) for k, v in feeds.items()}, "outputs": {n: tensor(o) for n, o in zip(names, outs)}})
     return True
@@ -124,7 +130,7 @@ def normalizer_cases():
     one("StringNormalizer_all_dropped_1d", "StringNormalizer", {"x": S("a", "a")}, stopwords=["a"], is_case_sensitive=1)
     one("StringNormalizer_all_dropped_2d", "StringNormalizer", {"x": S(["a", "a"])}, stopwords=["a"], is_case_sensitive=1)
     one("StringNormalizer_empty_strings", "StringNormalizer", {"x": S("", "a", "")}, case_change_action="UPPER")
-    one("StringNormalizer_single", "StringNormalizer", {"x": S("Hello World")}, case_change_action="LOWER")
+    one("StringNormalizer_single", "StringNormalizer", {"x": S(["Hello World"])}, case_change_action="LOWER")
 
 
 # ---- StringSplit -----------------------------------------------------------------------------------------------------------
@@ -180,7 +186,7 @@ def tokenizer_cases():
     for i, sp in enumerate([[" "], [",", ";"], ["ab", "a"], [r"\s+"], ["[0-9]"], ["a|b"]]):
         one(f"Tokenizer_separators_{i}", "Tokenizer", {"x": S("a,b;c ab  d1e2f", "x  y", "")}, domain="com.microsoft", mark=0, mincharnum=1, pad_value="#", separators=sp)
     one("Tokenizer_1d", "Tokenizer", {"x": S("a b", "c d e")}, domain="com.microsoft", mark=0, mincharnum=1, pad_value="#", separators=[" "])
-    one("Tokenizer_utf8_mincharnum", "Tokenizer", {"x": S("héllo wörld ab 日本語")}, domain="com.microsoft", mark=0, mincharnum=3, pad_value="#", separators=[" "])
+    one("Tokenizer_utf8_mincharnum", "Tokenizer", {"x": S(["héllo wörld ab 日本語"])}, domain="com.microsoft", mark=0, mincharnum=3, pad_value="#", separators=[" "])
     one("Tokenizer_empty_1d", "Tokenizer", {"x": np.array([], dtype=object)}, domain="com.microsoft", mark=0, mincharnum=1, pad_value="#", separators=[" "])
     one("Tokenizer_all_empty", "Tokenizer", {"x": S("", "")}, domain="com.microsoft", mark=0, mincharnum=1, pad_value="#", tokenexp="[a-z]+")
 
@@ -226,12 +232,11 @@ def tfidf_cases():
                 **pool_model(p, counts, idx, mode, mn, mx, skip, w, True, None))
     one("TfIdfVectorizer_str_1d", "TfIdfVectorizer", {"x": S("the", "cat", "the", "cat", "sat")}, tol=1e-6,
         **pool_model(["the", "cat", "sat", "the", "cat"], [0, 3], [2, 0, 1, 3], "TF", 1, 2, 0, None, True, None))
-    one("TfIdfVectorizer_no_weights", "TfIdfVectorizer", {"x": np.array([[1, 2, 1, 2]], dtype=np.int64)}, tol=1e-6,
-        **pool_model([1, 2, 1, 2], [0, 2], [0, 1], "TFIDF", 1, 2, 0, None, False, None))
-    one("TfIdfVectorizer_empty_row", "TfIdfVectorizer", {"x": np.zeros((2, 0), dtype=np.int64)}, tol=1e-6,
-        **pool_model([1, 2], [0], [0, 1], "TF", 1, 1, 0, None, False, None))
+    one("TfIdfVectorizer_tf_no_weights", "TfIdfVectorizer", {"x": np.array([[1, 2, 1, 2]], dtype=np.int64)}, tol=1e-6,
+        **pool_model([1, 2, 1, 2], [0, 2], [0, 1, 2], "TF", 1, 2, 0, None, False, None))
+    # A zero-width input row is not generated: the reference runtime aborts the process on it (ours reports a typed error).
     one("TfIdfVectorizer_short_row", "TfIdfVectorizer", {"x": np.array([[1], [2]], dtype=np.int64)}, tol=1e-6,
-        **pool_model([1, 2, 1, 2], [0, 2], [0, 1], "TF", 1, 2, 3, None, False, None))
+        **pool_model([1, 2, 1, 2], [0, 2], [0, 1, 2], "TF", 1, 2, 3, None, False, None))
 
 
 # ---- Cast ------------------------------------------------------------------------------------------------------------------
@@ -280,7 +285,8 @@ def movement_cases():
     one("Concat_str_axis1", "Concat", {"a": a, "b": a}, axis=1)
     one("Concat_str_axis_neg", "Concat", {"a": a3, "b": a3}, axis=-1)
     one("Concat_str_const", "Concat", {"a": a}, init={"b": S(["x", "y", "z"])}, axis=0)
-    one("Gather_str_axis0", "Gather", {"x": a3, "i": I(1, 0, 1)}, axis=0)
+    # Gather along axis 0 of a rank-3 string tensor is not generated: the reference runtime copies only the first string of each slice there
+    # (the other strings come back empty), which contradicts the specification; our result follows the specification (see the tests).
     one("Gather_str_axis2_neg", "Gather", {"x": a3, "i": I(-1, 0)}, axis=2)
     one("Gather_str_2d_idx", "Gather", {"x": a3, "i": np.array([[0, 1], [2, 3]], dtype=np.int64)}, axis=2)
     one("Gather_str_scalar_idx", "Gather", {"x": a, "i": np.array(1, dtype=np.int64)}, axis=1)

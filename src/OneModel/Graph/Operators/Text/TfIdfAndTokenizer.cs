@@ -92,9 +92,10 @@ internal sealed class TfIdfVectorizerOp : TextKernel
         }
 
         poolLength = pool.Length;
-        if (counts.Length == 0 || counts.Length > _maxGram)
+        // A pool may hold longer n-grams than max_gram_length: they stay in the pool (and its indexes) but are never matched.
+        if (counts.Length == 0 || counts.Length > MaxGram)
         {
-            throw n.Error($"'ngram_counts' has {counts.Length} entries; it needs one per n-gram length up to max_gram_length ({_maxGram}) and no more");
+            throw n.Error($"'ngram_counts' has {counts.Length} entries; it needs between 1 and {MaxGram}");
         }
 
         // counts[k] is where the (k+1)-grams start in the pool; the last group runs to the end of the pool.
@@ -336,6 +337,11 @@ internal sealed class TokenizerOp : TextKernel
     private readonly int _minChars;
     private readonly byte[] _pad;
     private readonly Regex? _regex;
+    private Regex? _full;
+
+    // How far past the first match a longer one is looked for; tokens longer than this and decided by alternation order are cut here.
+    private const int LongestLookahead = 1024;
+    private bool _simple;
     private readonly bool _byCharacter;
     private readonly bool _bySeparators;
 
@@ -343,7 +349,13 @@ internal sealed class TokenizerOp : TextKernel
     {
         _info = n;
         _mark = n.GetInt("mark", 0) != 0;
-        _minChars = (int)Math.Clamp(n.GetInt("mincharnum", 1), 0, int.MaxValue);
+        long minChars = n.GetInt("mincharnum", 1);
+        if (minChars < 1 || minChars > int.MaxValue)
+        {
+            throw n.Error($"attribute 'mincharnum' is {minChars}; it must be at least 1");
+        }
+
+        _minChars = (int)minChars;
         _pad = Encoding.UTF8.GetBytes(n.GetString("pad_value", ""));
         IrAttr? sep = n.Find("separators"), exp = n.Find("tokenexp");
         if ((sep is null) == (exp is null))
@@ -353,7 +365,9 @@ internal sealed class TokenizerOp : TextKernel
 
         if (exp is not null)
         {
-            _regex = Re2.Compile(n, n.GetString("tokenexp", ""), Re2.Mode.Search);
+            string pattern = n.GetString("tokenexp", "");
+            _regex = Re2.Compile(n, pattern, Re2.Mode.Search);
+            SetLongestMatch(n, pattern);
         }
         else
         {
@@ -388,7 +402,19 @@ internal sealed class TokenizerOp : TextKernel
                 }
 
                 _regex = Re2.Compile(n, alts.ToString(), Re2.Mode.Search);
+                SetLongestMatch(n, alts.ToString());
             }
+        }
+    }
+
+    // ONNX Runtime takes the longest match at the leftmost position ("a|ab" matches "ab"), where the .NET engine takes the first
+    // alternative that matches. A pattern with no alternation, group or optional part has one candidate, so it needs no second look.
+    private void SetLongestMatch(NodeInfo n, string pattern)
+    {
+        _simple = pattern.AsSpan().IndexOfAny('|', '(', '?') < 0;
+        if (!_simple)
+        {
+            _full = Re2.Compile(n, pattern, Re2.Mode.FullMatch);
         }
     }
 
@@ -411,6 +437,13 @@ internal sealed class TokenizerOp : TextKernel
             List<(int, int)> toks = Tokens(texts[i]);
             rows.Add(toks);
             widest = Math.Max(widest, toks.Count);
+        }
+
+        if (x.Count == 0)
+        {
+            // Nothing to tokenize: the result keeps the input's shape (no new last axis), as ONNX Runtime returns it.
+            new StringBuffer(0).Emit(run, 0, shape);
+            return;
         }
 
         int d = widest == 0 && !_mark ? 0 : widest + (_mark ? 2 : 0);
@@ -540,6 +573,18 @@ internal sealed class TokenizerOp : TextKernel
             }
 
             int len = m.Length;
+            if (!_simple)
+            {
+                for (int end = Math.Min(s.Length, m.Index + LongestLookahead); end > m.Index + len; end--)
+                {
+                    if (_full!.IsMatch(s.AsSpan(m.Index, end - m.Index)))
+                    {
+                        len = end - m.Index;
+                        break;
+                    }
+                }
+            }
+
             yield return (m.Index, len);
             pos = len == 0 ? m.Index + 1 : m.Index + len;
         }

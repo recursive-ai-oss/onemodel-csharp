@@ -17,7 +17,7 @@ namespace RecursiveAI.OneModel.Tests.Graph.Operators.Ml;
 /// </summary>
 public class PipelineTests
 {
-    private sealed record Spec(string DType, int[] Shape, byte[] Data, string[]? Strings, JsonElement Raw);
+    internal sealed record Spec(string DType, int[] Shape, byte[] Data, string[]? Strings, JsonElement Raw);
 
     private sealed record Pipeline(string Name, string Group, double Tol, byte[] Model, Dictionary<string, Spec> Inputs, Dictionary<string, Spec> Outputs, string[] Ops);
 
@@ -32,7 +32,7 @@ public class PipelineTests
         return Path.Combine(dir ?? throw new InvalidOperationException("global.json not found"), "testdata", "ops-ml", "pipelines.json.gz");
     }
 
-    private static Spec ReadSpec(JsonElement e)
+    internal static Spec ReadSpec(JsonElement e)
     {
         string type = e.GetProperty("dtype").GetString()!;
         if (type == "maps")
@@ -93,10 +93,12 @@ public class PipelineTests
         return missing.Length > 0;
     }
 
-    private static Dictionary<string, Tensor> MakeInputs(Pipeline p, Session s, List<Tensor> owned)
+    private static Dictionary<string, Tensor> MakeInputs(Pipeline p, Session s, List<Tensor> owned) => MakeInputs(p.Inputs, s, owned);
+
+    internal static Dictionary<string, Tensor> MakeInputs(Dictionary<string, Spec> specs, Session s, List<Tensor> owned)
     {
         using var inputs = new ModelInputs();
-        foreach ((string name, Spec spec) in p.Inputs)
+        foreach ((string name, Spec spec) in specs)
         {
             switch (spec.DType)
             {
@@ -104,6 +106,13 @@ public class PipelineTests
                 case "f64": inputs.Add<double>(name, ToArray<double>(spec.Data), spec.Shape); break;
                 case "i64": inputs.Add<long>(name, ToArray<long>(spec.Data), spec.Shape); break;
                 case "i32": inputs.Add<int>(name, ToArray<int>(spec.Data), spec.Shape); break;
+                case "f16": inputs.Add<Half>(name, ToArray<Half>(spec.Data), spec.Shape); break;
+                case "i8": inputs.Add<sbyte>(name, ToArray<sbyte>(spec.Data), spec.Shape); break;
+                case "u8": inputs.Add<byte>(name, ToArray<byte>(spec.Data), spec.Shape); break;
+                case "u16": inputs.Add<ushort>(name, ToArray<ushort>(spec.Data), spec.Shape); break;
+                case "u32": inputs.Add<uint>(name, ToArray<uint>(spec.Data), spec.Shape); break;
+                case "u64": inputs.Add<ulong>(name, ToArray<ulong>(spec.Data), spec.Shape); break;
+                case "bool": inputs.Add<bool>(name, ToArray<bool>(spec.Data), spec.Shape); break;
                 case "str": inputs.Add(name, spec.Strings!, spec.Shape); break;
                 default: throw new InvalidOperationException(spec.DType);
             }
@@ -122,9 +131,9 @@ public class PipelineTests
         return result;
     }
 
-    private static T[] ToArray<T>(byte[] bytes) where T : unmanaged => System.Runtime.InteropServices.MemoryMarshal.Cast<byte, T>(bytes).ToArray();
+    internal static T[] ToArray<T>(byte[] bytes) where T : unmanaged => System.Runtime.InteropServices.MemoryMarshal.Cast<byte, T>(bytes).ToArray();
 
-    private static string? Compare(Spec want, Tensor got, double tol)
+    internal static string? Compare(Spec want, Tensor got, double tol)
     {
         if (want.DType == "maps")
         {
@@ -144,7 +153,13 @@ public class PipelineTests
                 return $"shape {shape}, oracle [{string.Join(',', want.Shape)}]";
             }
 
-            return g.AsSpan().SequenceEqual(want.Strings) ? null : $"strings differ: got '{string.Join("','", g.Take(5))}', oracle '{string.Join("','", want.Strings!.Take(5))}'";
+            int at = 0;
+            while (at < g.Length && g[at] == want.Strings![at])
+            {
+                at++;
+            }
+
+            return at == g.Length ? null : $"strings differ at [{at}]: got '{g[at]}', oracle '{want.Strings![at]}'";
         }
 
         if (ModelValues.IsStrings(got) || ModelValues.IsMaps(got))
@@ -157,7 +172,7 @@ public class PipelineTests
             return $"shape {got.Shape}, oracle [{string.Join(',', want.Shape)}]";
         }
 
-        DType type = want.DType switch { "f32" => DType.F32, "f64" => DType.F64, "i64" => DType.I64, "i32" => DType.I32, "bool" => DType.Bool, _ => throw new InvalidOperationException(want.DType) };
+        DType type = want.DType switch { "f32" => DType.F32, "f64" => DType.F64, "i64" => DType.I64, "i32" => DType.I32, "bool" => DType.Bool, "f16" => DType.F16, "i8" => DType.I8, "i16" => DType.I16, "u8" => DType.U8, "u16" => DType.U16, "u32" => DType.U32, "u64" => DType.U64, _ => throw new InvalidOperationException(want.DType) };
         if (got.DType != type)
         {
             return $"type {got.DType}, oracle {type}";
@@ -166,7 +181,13 @@ public class PipelineTests
         byte[] gb = TensorTestHelpers.BytesOf(got);
         if (!TensorTestHelpers.IsFloat(type))
         {
-            return gb.AsSpan().SequenceEqual(want.Data) ? null : "integer or boolean values differ";
+            int first = 0;
+            while (first < gb.Length && gb[first] == want.Data[first])
+            {
+                first++;
+            }
+
+            return first == gb.Length ? null : $"integer or boolean values differ at byte {first}: got {gb[first]}, oracle {want.Data[first]}";
         }
 
         double[] gd = TensorTestHelpers.Doubles(type, gb), wd = TensorTestHelpers.Doubles(type, want.Data);

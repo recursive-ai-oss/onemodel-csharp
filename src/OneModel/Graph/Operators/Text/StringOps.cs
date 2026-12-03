@@ -273,9 +273,16 @@ internal sealed class StringSplitOp : TextKernel
     private void Split(ReadOnlySpan<byte> s, int row, List<(int, int, int)> pieces)
     {
         long splits = 0;
+        if (s.Length == 0)
+        {
+            // An empty string has no pieces at all, so its count is 0 (ONNX Runtime's behaviour; the spec is silent).
+            return;
+        }
+
         if (_delimiter.Length == 0)
         {
-            // Runs of white space separate; leading and trailing white space is dropped.
+            // Runs of spaces separate (only the space character: tabs and newlines stay inside a piece, as ONNX Runtime does);
+            // leading and trailing spaces are dropped, including those of a remainder left by maxsplit.
             int i = 0;
             while (true)
             {
@@ -291,7 +298,13 @@ internal sealed class StringSplitOp : TextKernel
 
                 if (_maxSplit >= 0 && splits >= _maxSplit)
                 {
-                    pieces.Add((row, i, s.Length - i));
+                    int end = s.Length;
+                    while (end > i && s[end - 1] == (byte)' ')
+                    {
+                        end--;
+                    }
+
+                    pieces.Add((row, i, end - i));
                     return;
                 }
 
@@ -328,7 +341,7 @@ internal sealed class StringSplitOp : TextKernel
         }
     }
 
-    private static bool IsSpace(byte c) => c is (byte)' ' or (byte)'\t' or (byte)'\n' or 0x0B or 0x0C or (byte)'\r';
+    private static bool IsSpace(byte c) => c == (byte)' ';
 }
 
 /// <summary>RegexFullMatch (opset 20): true where the whole string matches the pattern (RE2 syntax, see <see cref="Re2"/>).</summary>

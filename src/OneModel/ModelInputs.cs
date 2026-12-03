@@ -97,7 +97,7 @@ public sealed class ModelInputs : IDisposable
                 Shape shape = Resolve(info, length, given);
                 if (strings is not null)
                 {
-                    Tensor packed = ModelValues.Strings(strings, shape.Dimensions);
+                    Tensor packed = PackedStrings.PackStrings(strings, shape);
                     created.Add(packed);
                     result[name] = packed;
                 }
