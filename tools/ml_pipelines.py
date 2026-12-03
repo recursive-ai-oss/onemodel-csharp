@@ -278,6 +278,8 @@ def main(out):
     ]
     for name, make, label in est:
         tol = 1e-4 if name.startswith(("KNeighbors", "MLP", "SVC", "LinearSVC")) else 1e-5
+        if name == "SVC_binary":
+            tol = 5e-3  # ONNX Runtime's two-class SVM probability is itself inexact (docs/ops-ml.md, linear models and SVMs)
         pipeline_case(f"ct_{name}", "column-transformer", full(make), label, tol=tol)
         if name in ("LogisticRegression_binary", "RandomForestClassifier_binary", "XGBClassifier_binary", "LGBMClassifier_binary"):
             pipeline_case(f"ct_{name}_nozipmap", "column-transformer", full(make), label, tol=tol, nozipmap=True)

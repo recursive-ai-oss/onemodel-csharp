@@ -88,15 +88,6 @@ public class PipelineTests
         return list;
     }
 
-    // Operators other work in the same release adds; a pipeline that needs one the registry lacks cannot run yet.
-    private static readonly HashSet<string> LaterOps =
-    [
-        "ai.onnx.ml.Scaler", "ai.onnx.ml.Normalizer", "ai.onnx.ml.Binarizer", "ai.onnx.ml.Imputer", "ai.onnx.ml.ArrayFeatureExtractor",
-        "ai.onnx.ml.OneHotEncoder", "ai.onnx.ml.LabelEncoder", "ai.onnx.ml.CategoryMapper", "ai.onnx.ml.DictVectorizer",
-        "ai.onnx.ml.FeatureVectorizer", "ai.onnx.ml.CastMap", "ai.onnx.ml.LinearClassifier", "ai.onnx.ml.LinearRegressor",
-        "ai.onnx.ml.SVMClassifier", "ai.onnx.ml.SVMRegressor",
-    ];
-
     private static bool Missing(Pipeline p, out string[] missing)
     {
         missing = p.Ops.Where(o =>
@@ -392,15 +383,13 @@ public class PipelineTests
         List<Pipeline> all = Load(out var refused);
         Assert.True(all.Count >= 50, $"only {all.Count} pipelines in the data");
         var failures = new List<string>();
-        var waiting = new List<string>();
         int ran = 0, notExact = 0;
         foreach (Pipeline p in all)
         {
             if (Missing(p, out string[] missing))
             {
-                // Only operators built by other units of the same release may be absent.
-                Assert.True(missing.All(LaterOps.Contains), $"{p.Name}: no kernel for {string.Join(", ", missing.Where(m => !LaterOps.Contains(m)))}");
-                waiting.Add($"{p.Name} waits on {string.Join(", ", missing)}");
+                // Every operator of the matrix is implemented, so a missing kernel is a failure.
+                failures.Add($"{p.Name}: no kernel for {string.Join(", ", missing)}");
                 continue;
             }
 
@@ -451,11 +440,7 @@ public class PipelineTests
             File.WriteAllLines(report, Errors.OrderBy(k => k.Key, StringComparer.Ordinal).Select(k => $"{k.Key}\t{k.Value.Abs:E2}\t{k.Value.Scaled:E2}"));
         }
 
-        Assert.True(failures.Count == 0, $"{failures.Count} failures ({ran} pipelines ran, {waiting.Count} waiting):\n" + string.Join("\n", failures.Take(40)));
-        if (waiting.Count > 0)
-        {
-            Assert.Skip($"{waiting.Count} of {all.Count} pipelines wait on operators of the same release: {string.Join("; ", waiting.Take(5))}");
-        }
+        Assert.True(failures.Count == 0, $"{failures.Count} failures ({ran} pipelines ran):\n" + string.Join("\n", failures.Take(40)));
     }
 
     [Fact]

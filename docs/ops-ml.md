@@ -60,7 +60,6 @@ Traversal is comparisons and sums in a fixed order, so fast and exact mode run t
 
 ## Not supported
 
-- Map-typed graph inputs (`DictVectorizer` pipelines exported with a `map(string, float)` input).
 - float16 inputs; more than 2^20 targets or classes.
 - A string or map value consumed by an operator that is not in the list of [ops-strings.md](ops-strings.md) (above).
 - The GPU package has no kernels for these operators; a session with `Device = Gpu` keeps them on the CPU, the node's reason being "not an ONNX-domain operator", and runs the same results. With `RequireGpu` it fails naming them.
@@ -374,3 +373,95 @@ Where the specification is clear and ONNX Runtime does something else, we follow
 ### Checks
 
 `tools/ml_oracle_preprocess.py` builds 256 cases and runs ONNX Runtime 1.31.1 on them. They are hand-built graphs for every operator, opset and attribute form, and scikit-learn transformers exported by skl2onnx with default options (StandardScaler, MinMaxScaler, MaxAbsScaler, RobustScaler, Normalizer, Binarizer, SimpleImputer, OneHotEncoder, OrdinalEncoder, LabelEncoder, DictVectorizer, KBinsDiscretizer, PolynomialFeatures, PowerTransformer, QuantileTransformer, PCA, FeatureUnion, ColumnTransformer and pipelines), in `testdata/ops-ml/preprocess.json.gz`. `PreprocessOracleTests` runs each in both modes on every kernel path and on 1 and 4 threads: strings and integers equal, floats bit-equal for the cases that are all `ai.onnx.ml`, and within 1e-5 scaled where the export also has default-domain arithmetic (MatMul, Pow). Every case matches with zero error. A case whose export needs default-domain operators on strings (a string `OneHotEncoder`'s `Gather` and `Concat`) is reported as deferred until strings travel through those operators. `PreprocessEdgeTests` holds what ONNX Runtime cannot be the oracle for, the hostile attributes, damaged maps and the allocation check. The backend cases `test_ai_onnx_ml_array_feature_extractor`, `_binarizer` and the four `_label_encoder_*` cases pass in both modes.
+
+## Pipelines
+
+scikit-learn pipelines exported with the exporters' default options (`tools/ml_pipelines.py`, scikit-learn 1.9.1, skl2onnx 1.20.0, onnxmltools 1.16.0, xgboost 3.4.1, lightgbm 4.7.0, onnx 1.23.2, onnxruntime 1.31.1; synthetic data, seeded) are loaded with `Model.Load`/`Session`, fed their named inputs of mixed kinds and compared with ONNX Runtime's outputs (`testdata/ops-ml/pipelines.json.gz`, `PipelineTests`). Every pipeline runs in fast and exact mode on every kernel path at one and four threads; labels, integers and strings are equal, probabilities and values are within the tolerance of the generator (1e-5 scaled; 1e-4 for KNN, MLP and SVC; 5e-3 for the two-class SVC, see below), and exact results are bit-identical across paths and thread counts.
+
+**74 pipelines attempted: 6 refused by the exporter (not counted against us), 68 exported and run, 68 pass, 0 fail.** Pipelines with a map input (DictVectorizer) are run on eight single-map inputs each.
+
+| Pipeline | Operators of the export | Max abs error | Max scaled error |
+|---|---|---|---|
+| `ct_LogisticRegression_binary` | Cast, Concat, Gather, Reshape, Where, ArrayFeatureExtractor, Imputer, LabelEncoder, LinearClassifier, OneHotEncoder, Scaler, ZipMap | 1.2e-07 | 1.2e-07 |
+| `ct_LogisticRegression_binary_nozipmap` | Cast, Concat, Gather, Reshape, Where, ArrayFeatureExtractor, Imputer, LabelEncoder, LinearClassifier, OneHotEncoder, Scaler | 1.2e-07 | 1.2e-07 |
+| `ct_LogisticRegression_multi` | Cast, Concat, Gather, Reshape, Where, ArrayFeatureExtractor, Imputer, LabelEncoder, LinearClassifier, Normalizer, OneHotEncoder, Scaler, ZipMap | 6.0e-08 | 6.1e-08 |
+| `ct_LogisticRegression_string_labels` | Cast, Concat, Gather, Identity, Reshape, Where, ArrayFeatureExtractor, Imputer, LabelEncoder, LinearClassifier, Normalizer, OneHotEncoder, Scaler, ZipMap | 6.0e-08 | 6.0e-08 |
+| `ct_RandomForestClassifier_binary` | Cast, Concat, Gather, Reshape, Where, ArrayFeatureExtractor, Imputer, LabelEncoder, OneHotEncoder, Scaler, TreeEnsembleClassifier, ZipMap | 0.0e+00 | 0.0e+00 |
+| `ct_RandomForestClassifier_binary_nozipmap` | Cast, Concat, Gather, Reshape, Where, ArrayFeatureExtractor, Imputer, LabelEncoder, OneHotEncoder, Scaler, TreeEnsembleClassifier | 0.0e+00 | 0.0e+00 |
+| `ct_RandomForestClassifier_multi_str` | Cast, Concat, Gather, Identity, Reshape, Where, ArrayFeatureExtractor, Imputer, LabelEncoder, OneHotEncoder, Scaler, TreeEnsembleClassifier, ZipMap | 0.0e+00 | 0.0e+00 |
+| `ct_HistGradientBoostingClassifier_binary` | Cast, Concat, Gather, Reshape, Where, ArrayFeatureExtractor, Imputer, LabelEncoder, OneHotEncoder, Scaler, TreeEnsembleClassifier, ZipMap | 6.0e-08 | 7.7e-08 |
+| `ct_GradientBoostingClassifier_multi` | Cast, Concat, Gather, Reshape, Where, ArrayFeatureExtractor, Imputer, LabelEncoder, OneHotEncoder, Scaler, TreeEnsembleClassifier, ZipMap | 6.0e-08 | 1.1e-07 |
+| `ct_DecisionTreeClassifier_binary` | Cast, Concat, Gather, Reshape, Where, ArrayFeatureExtractor, Imputer, LabelEncoder, OneHotEncoder, Scaler, TreeEnsembleClassifier, ZipMap | 0.0e+00 | 0.0e+00 |
+| `ct_Ridge` | Cast, Concat, Gather, Reshape, Where, ArrayFeatureExtractor, Imputer, LabelEncoder, LinearRegressor, OneHotEncoder, Scaler | 0.0e+00 | 0.0e+00 |
+| `ct_RandomForestRegressor` | Cast, Concat, Gather, Reshape, Where, ArrayFeatureExtractor, Imputer, LabelEncoder, OneHotEncoder, Scaler, TreeEnsembleRegressor | 0.0e+00 | 0.0e+00 |
+| `ct_GradientBoostingRegressor` | Cast, Concat, Gather, Reshape, Where, ArrayFeatureExtractor, Imputer, LabelEncoder, OneHotEncoder, Scaler, TreeEnsembleRegressor | 0.0e+00 | 0.0e+00 |
+| `ct_XGBClassifier_binary` | Cast, Concat, Gather, Reshape, Where, ArrayFeatureExtractor, Imputer, LabelEncoder, OneHotEncoder, Scaler, TreeEnsembleClassifier, ZipMap | 6.0e-08 | 6.8e-08 |
+| `ct_XGBClassifier_binary_nozipmap` | Cast, Concat, Gather, Reshape, Where, ArrayFeatureExtractor, Imputer, LabelEncoder, OneHotEncoder, Scaler, TreeEnsembleClassifier | 6.7e-08 | 7.4e-08 |
+| `ct_XGBClassifier_multi` | Cast, Concat, Gather, Reshape, Where, ArrayFeatureExtractor, Imputer, LabelEncoder, OneHotEncoder, Scaler, TreeEnsembleClassifier, ZipMap | 6.0e-08 | 7.3e-08 |
+| `ct_XGBRegressor` | Cast, Concat, Gather, Reshape, Where, ArrayFeatureExtractor, Imputer, LabelEncoder, OneHotEncoder, Scaler, TreeEnsembleRegressor | 0.0e+00 | 0.0e+00 |
+| `ct_LGBMClassifier_binary` | Cast, Concat, Gather, Reshape, Where, ArrayFeatureExtractor, Imputer, LabelEncoder, OneHotEncoder, Scaler, TreeEnsembleClassifier, ZipMap | 6.0e-08 | 8.4e-08 |
+| `ct_LGBMClassifier_binary_nozipmap` | Cast, Concat, Gather, Identity, Reshape, Where, ArrayFeatureExtractor, Imputer, LabelEncoder, OneHotEncoder, Scaler, TreeEnsembleClassifier | 6.0e-08 | 8.3e-08 |
+| `ct_LGBMClassifier_multi` | Cast, Concat, Gather, Reshape, Where, ArrayFeatureExtractor, Imputer, LabelEncoder, OneHotEncoder, Scaler, TreeEnsembleClassifier, ZipMap | 6.0e-08 | 9.9e-08 |
+| `ct_LGBMRegressor` | Cast, Concat, Gather, Identity, Reshape, Where, ArrayFeatureExtractor, Imputer, LabelEncoder, OneHotEncoder, Scaler, TreeEnsembleRegressor | 0.0e+00 | 0.0e+00 |
+| `ct_KNeighborsClassifier` | ArgMax, Cast, Concat, Div, Equal, Flatten, Gather, ReduceSum, Reshape, Scan, Sqrt, TopK, Transpose, Where, ArrayFeatureExtractor, Imputer, LabelEncoder, OneHotEncoder, Scaler, ZipMap | 0.0e+00 | 0.0e+00 |
+| `ct_KNeighborsRegressor` | Cast, Concat, Flatten, Gather, ReduceMean, Reshape, Scan, Sqrt, TopK, Transpose, Where, ArrayFeatureExtractor, Imputer, LabelEncoder, OneHotEncoder, Scaler | 0.0e+00 | 0.0e+00 |
+| `ct_MLPClassifier` | Add, ArgMax, Cast, Concat, Gather, MatMul, Relu, Reshape, Softmax, Where, ArrayFeatureExtractor, Imputer, LabelEncoder, OneHotEncoder, Scaler, ZipMap | 8.9e-08 | 1.0e-07 |
+| `ct_MLPRegressor` | Add, Cast, Concat, Gather, MatMul, Relu, Reshape, Where, ArrayFeatureExtractor, Imputer, LabelEncoder, OneHotEncoder, Scaler | 4.8e-07 | 6.1e-08 |
+| `ct_GaussianNB` | Add, ArgMax, Cast, Concat, Div, Exp, Gather, Mul, Pow, ReduceLogSumExp, ReduceSum, Reshape, Sub, Where, ArrayFeatureExtractor, Imputer, LabelEncoder, OneHotEncoder, Scaler, ZipMap | 6.3e-07 | 6.3e-07 |
+| `ct_SVC_binary` | Cast, Concat, Gather, Reshape, Where, ArrayFeatureExtractor, Imputer, LabelEncoder, OneHotEncoder, SVMClassifier, Scaler, ZipMap | 1.7e-03 | 1.7e-03 |
+| `ct_SVC_multi` | Cast, Concat, Gather, Reshape, Where, ArrayFeatureExtractor, Imputer, LabelEncoder, OneHotEncoder, SVMClassifier, Scaler, ZipMap | 1.8e-07 | 1.9e-07 |
+| `ct_VotingClassifier` | ArgMax, Cast, Concat, Gather, Mul, Reshape, Sum, Where, ArrayFeatureExtractor, Imputer, LabelEncoder, LinearClassifier, Normalizer, OneHotEncoder, Scaler, TreeEnsembleClassifier, ZipMap | 6.0e-08 | 6.6e-08 |
+| `ct_StackingClassifier` | ArgMax, Cast, Concat, Gather, Reshape, Where, ArrayFeatureExtractor, Imputer, LabelEncoder, LinearClassifier, Normalizer, OneHotEncoder, Scaler, TreeEnsembleClassifier, ZipMap | 6.0e-08 | 6.6e-08 |
+| `ct_CalibratedClassifierCV` | Add, ArgMax, Cast, Concat, Div, Exp, Gather, Mul, Reshape, Sub, Sum, Where, ArrayFeatureExtractor, Imputer, LabelEncoder, LinearClassifier, OneHotEncoder, Scaler, ZipMap | 6.0e-08 | 6.0e-08 |
+| `ct_ordinal_RandomForestClassifier` | Cast, Concat, Reshape, Where, ArrayFeatureExtractor, Imputer, LabelEncoder, Scaler, TreeEnsembleClassifier, ZipMap | 0.0e+00 | 0.0e+00 |
+| `ct_ordinal_LogisticRegression` | Cast, Concat, Reshape, Where, ArrayFeatureExtractor, Imputer, LabelEncoder, LinearClassifier, Scaler, ZipMap | 1.2e-07 | 1.2e-07 |
+| `ct_remainder_passthrough` | Cast, Concat, Gather, Reshape, Where, ArrayFeatureExtractor, Imputer, LabelEncoder, LinearClassifier, OneHotEncoder, Scaler, ZipMap | 1.2e-07 | 1.2e-07 |
+| `ct_remainder_drop_default` | Cast, Concat, Gather, Reshape, Where, ArrayFeatureExtractor, LabelEncoder, LinearClassifier, OneHotEncoder, ZipMap | 6.0e-08 | 8.0e-08 |
+| `featureunion_pca_poly` | Cast, Concat, ConstantOfShape, MatMul, ReduceProd, Shape, Sub, ArrayFeatureExtractor, Imputer, LinearClassifier, Scaler, ZipMap | 6.0e-08 | 6.0e-08 |
+| `nested_pipelines_svd` | Cast, Concat, Gather, MatMul, Reshape, Where, ArrayFeatureExtractor, Imputer, LabelEncoder, LinearClassifier, Normalizer, OneHotEncoder, Scaler, ZipMap | 1.2e-07 | 1.4e-07 |
+| `kbins_onehot_dense` | Add, ArgMax, Cast, Concat, Less, Mul, Reshape, ArrayFeatureExtractor, Imputer, LinearClassifier, OneHotEncoder, ZipMap | 6.0e-08 | 6.7e-08 |
+| `kbins_ordinal` | Add, ArgMax, Cast, Concat, Less, Mul, ArrayFeatureExtractor, Imputer, LinearRegressor | 0.0e+00 | 0.0e+00 |
+| `polynomial_features_ridge` | Concat, ConstantOfShape, ReduceProd, Shape, ArrayFeatureExtractor, Imputer, LinearRegressor, Scaler | 0.0e+00 | 0.0e+00 |
+| `pca_logistic` | Cast, Concat, MatMul, Sub, Imputer, LinearClassifier, Scaler, ZipMap | 6.0e-08 | 6.2e-08 |
+| `multinomialnb_onehot` | Add, ArgMax, Cast, Concat, Exp, Gather, MatMul, ReduceLogSumExp, Reshape, Sub, Where, ArrayFeatureExtractor, LabelEncoder, OneHotEncoder, ZipMap | 3.6e-07 | 4.8e-07 |
+| `standard_scaler_only_numeric_inputs` | Cast, Concat, Imputer, LinearClassifier, Normalizer, Scaler, ZipMap | 6.0e-08 | 6.0e-08 |
+| `text_count_LogisticRegression` | Cast, Flatten, Reshape, StringNormalizer, TfIdfVectorizer, LinearClassifier, ZipMap, Tokenizer | 1.2e-07 | 1.2e-07 |
+| `text_count_LogisticRegression_str` | Flatten, Identity, Reshape, StringNormalizer, TfIdfVectorizer, LinearClassifier, ZipMap, Tokenizer | 1.2e-07 | 1.2e-07 |
+| `text_count_MultinomialNB` | Add, ArgMax, Cast, Exp, Flatten, MatMul, ReduceLogSumExp, Reshape, StringNormalizer, Sub, TfIdfVectorizer, ArrayFeatureExtractor, ZipMap, Tokenizer | 1.8e-07 | 1.8e-07 |
+| `text_tfidf_LogisticRegression` | Cast, Flatten, Mul, Reshape, StringNormalizer, TfIdfVectorizer, LinearClassifier, Normalizer, ZipMap, Tokenizer | 6.0e-08 | 7.3e-08 |
+| `text_tfidf_LogisticRegression_str` | Flatten, Identity, Mul, Reshape, StringNormalizer, TfIdfVectorizer, LinearClassifier, Normalizer, ZipMap, Tokenizer | 6.0e-08 | 7.3e-08 |
+| `text_tfidf_MultinomialNB` | Add, ArgMax, Cast, Exp, Flatten, MatMul, Mul, ReduceLogSumExp, Reshape, StringNormalizer, Sub, TfIdfVectorizer, ArrayFeatureExtractor, Normalizer, ZipMap, Tokenizer | 3.0e-07 | 3.8e-07 |
+| `text_tfidf_ngram12_LogisticRegression` | Cast, Flatten, Mul, Reshape, StringNormalizer, TfIdfVectorizer, LinearClassifier, Normalizer, ZipMap, Tokenizer | 6.0e-08 | 8.8e-08 |
+| `text_tfidf_ngram12_LogisticRegression_str` | Flatten, Identity, Mul, Reshape, StringNormalizer, TfIdfVectorizer, LinearClassifier, Normalizer, ZipMap, Tokenizer | 6.0e-08 | 8.8e-08 |
+| `text_tfidf_ngram12_MultinomialNB` | Add, ArgMax, Cast, Exp, Flatten, MatMul, Mul, ReduceLogSumExp, Reshape, StringNormalizer, Sub, TfIdfVectorizer, ArrayFeatureExtractor, Normalizer, ZipMap, Tokenizer | 6.9e-07 | 9.4e-07 |
+| `text_count_stopwords_binary_LogisticRegression` | Cast, Flatten, Reshape, StringNormalizer, TfIdfVectorizer, LinearClassifier, ZipMap, Tokenizer | 1.2e-07 | 1.3e-07 |
+| `text_count_stopwords_binary_LogisticRegression_str` | Cast, Flatten, Identity, Reshape, StringNormalizer, TfIdfVectorizer, LinearClassifier, ZipMap, Tokenizer | 1.2e-07 | 1.3e-07 |
+| `text_count_stopwords_binary_MultinomialNB` | Add, ArgMax, Cast, Exp, Flatten, MatMul, ReduceLogSumExp, Reshape, StringNormalizer, Sub, TfIdfVectorizer, ArrayFeatureExtractor, ZipMap, Tokenizer | 6.0e-08 | 6.2e-08 |
+| `text_count_char_LogisticRegression` | Cast, Flatten, Reshape, StringNormalizer, TfIdfVectorizer, LinearClassifier, ZipMap, Tokenizer | 6.3e-08 | 6.3e-08 |
+| `text_count_char_LogisticRegression_str` | Flatten, Identity, Reshape, StringNormalizer, TfIdfVectorizer, LinearClassifier, ZipMap, Tokenizer | 6.3e-08 | 6.3e-08 |
+| `text_count_char_MultinomialNB` | Add, ArgMax, Cast, Exp, Flatten, MatMul, ReduceLogSumExp, Reshape, StringNormalizer, Sub, TfIdfVectorizer, ArrayFeatureExtractor, ZipMap, Tokenizer | 3.0e-08 | 3.0e-08 |
+| `dv_str_RandomForest` (x8 maps) | Cast, DictVectorizer, TreeEnsembleClassifier, ZipMap | 0.0e+00 | 0.0e+00 |
+| `dv_str_RandomForest_str_labels` (x8 maps) | Identity, DictVectorizer, TreeEnsembleClassifier, ZipMap | 0.0e+00 | 0.0e+00 |
+| `dv_str_GradientBoosting` (x8 maps) | Cast, DictVectorizer, TreeEnsembleClassifier, ZipMap | 6.0e-08 | 8.0e-08 |
+| `dv_str_LogisticRegression` (x8 maps) | Cast, DictVectorizer, LinearClassifier, ZipMap | 6.0e-08 | 1.0e-07 |
+| `dv_str_LogisticRegression_str_labels` (x8 maps) | Identity, DictVectorizer, LinearClassifier, ZipMap | 6.0e-08 | 8.9e-08 |
+| `dv_int_RandomForest` (x8 maps) | Cast, DictVectorizer, TreeEnsembleClassifier, ZipMap | 0.0e+00 | 0.0e+00 |
+| `dv_int_LogisticRegression` (x8 maps) | Cast, DictVectorizer, LinearClassifier, ZipMap | 6.0e-08 | 6.4e-08 |
+| `ct_LinearSVC_registered_nozipmap` | Cast, Concat, Gather, Reshape, Where, ArrayFeatureExtractor, Imputer, LabelEncoder, LinearClassifier, OneHotEncoder, Scaler | 6.0e-08 | 3.1e-08 |
+| `text_count_LinearSVC_registered_nozipmap` | Flatten, Reshape, StringNormalizer, TfIdfVectorizer, ArrayFeatureExtractor, LinearClassifier, Tokenizer | 0.0e+00 | 0.0e+00 |
+| `text_tfidf_LinearSVC_registered_nozipmap` | Flatten, Mul, Reshape, StringNormalizer, TfIdfVectorizer, ArrayFeatureExtractor, LinearClassifier, Normalizer, Tokenizer | 6.0e-08 | 2.8e-08 |
+
+Absolute error is the largest over all outputs (probabilities, values), both modes and every path; scaled is that divided by the largest reference value of the output. `ct_` rows use a ColumnTransformer (imputer, scaler, one-hot or ordinal encoder) over five columns of float, int64 and string types; `text_` rows are `CountVectorizer`/`TfidfVectorizer` into a classifier on a string input; `dv_` rows take a `map(string or int64, float)` input.
+
+### What was refused, and what is not covered
+
+- `ct_LinearSVC`: exporter-refused. Option 'zipmap' not in ['nocl', 'output_class_labels', 'raw_scores'] for class 'LinearSVC'.
+- `text_count_LinearSVC`: exporter-refused. Option 'zipmap' not in ['nocl', 'output_class_labels', 'raw_scores'] for class 'LinearSVC'.
+- `text_tfidf_LinearSVC`: exporter-refused. Option 'zipmap' not in ['nocl', 'output_class_labels', 'raw_scores'] for class 'LinearSVC'.
+- `text_tfidf_ngram12_LinearSVC`: exporter-refused. Option 'zipmap' not in ['nocl', 'output_class_labels', 'raw_scores'] for class 'LinearSVC'.
+- `text_count_stopwords_binary_LinearSVC`: exporter-refused. Option 'zipmap' not in ['nocl', 'output_class_labels', 'raw_scores'] for class 'LinearSVC'.
+- `text_count_char_LinearSVC`: exporter-refused. Option 'zipmap' not in ['nocl', 'output_class_labels', 'raw_scores'] for class 'LinearSVC'.
+- LinearSVC is refused by skl2onnx 1.20.0 itself, with its default options, as the last step of a pipeline. The three `*_LinearSVC_registered_nozipmap` rows above export it the documented `update_registered_converter` way with the option declared and ZipMap off (non-default; the ZipMap of a binary LinearSVC is refused by ONNX Runtime too).
+- `ct_SVC_binary`: ONNX Runtime's two-class SVM probability is inexact (above), so its tolerance is 5e-3; the label is equal.
+- An empty map input is refused by ONNX Runtime, so no DictVectorizer run uses one.
+- Not in the matrix: estimators skl2onnx cannot export with default options, and options other than the defaults (apart from the rows named above).

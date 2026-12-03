@@ -99,8 +99,8 @@ public class PreprocessOracleTests
         "CategoryMapper", "DictVectorizer", "CastMap",
     ];
 
-    private static bool IsDeferred(SessionException e) =>
-        e.Kind == SessionErrorKind.UnsupportedOperator && e.Operators.Length > 0 && e.Operators.All(DefaultDomainOnStrings.Contains);
+    // Strings travel through the default-domain operators, so no case is deferred: an unsupported operator is a failure.
+    private static bool IsDeferred(SessionException e) => false;
 
     private static Tensor[] RunOne(Case c, ArithmeticMode mode, KernelPath path, int threads)
     {

@@ -85,9 +85,8 @@ public class LinearSvmOracleTests
     private static bool ExpectNotExact(Case c) =>
         c.Name.Contains("PROBIT", StringComparison.Ordinal) || c.Name.Contains("degree_2.5", StringComparison.Ordinal);
 
-    // Operators of the export that are not in this library's table yet (they belong to other parts of the ai.onnx.ml domain).
-    private static bool IsDeferred(SessionException e, Case c) =>
-        e.Kind == SessionErrorKind.UnsupportedOperator && !c.Name.StartsWith("core_", StringComparison.Ordinal) && c.Name.StartsWith("skl_", StringComparison.Ordinal);
+    // Every operator of every export is implemented, so no case is deferred: an unsupported operator is a failure.
+    private static bool IsDeferred(SessionException e, Case c) => false;
 
     private static string? Compare(Tens want, Tensor got, double tol)
     {

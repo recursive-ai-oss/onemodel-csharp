@@ -50,5 +50,5 @@ A `Session` takes the same values as tensors: `ModelValues.Strings(values, shape
 - **Text pipelines** export the `Tokenizer` operator of the `com.microsoft` domain; it is implemented, with the leftmost-longest rule ONNX Runtime applies.
 - **Missing values** are `NaN` in float columns and the empty string in string columns, exactly as the imputers were fitted.
 - **LinearSVC as the last step** of a pipeline is refused by skl2onnx 1.20.0 itself with its default options (the exporter's error is `Option 'zipmap' not in ...`). The documented `update_registered_converter` route, with the converter's options declared, exports it; `ops-ml.md` lists what was checked.
-- **Map-typed inputs** (a `DictVectorizer` pipeline exported with a `map(string, float)` input) are not supported as session inputs.
+- **Map-typed inputs** (a `DictVectorizer` pipeline exported with a `map(string, float)` input) are session inputs made with `ModelValues.Map(...)`; on the happy path `Model.RunMap` runs a model whose one input is a map and returns its one output.
 - Fast and exact mode, thread counts and the GPU package behave as for any model: the string and ML operators run on the CPU.
