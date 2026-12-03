@@ -17,3 +17,4 @@ skl2onnx==1.20.0
 xgboost==3.4.1
 onnxmltools==1.16.0
 lightgbm==4.7.0
+pandas==3.1.2

@@ -305,7 +305,35 @@ def main(out):
     pipeline_case("standard_scaler_only_numeric_inputs", "preprocessing", lambda: Pipeline([("pre", ColumnTransformer([("num", blocks()[0], ["age", "income", "visits"])])), ("m", LogisticRegression(max_iter=300))]), "multi")
 
     text_cases()
+    linear_svc_registered(full)
     write(out, src)
+
+
+def linear_svc_registered(full):
+    """skl2onnx 1.20.0 refuses LinearSVC as the last step of a Pipeline with its default options (the pipeline converter asks for a ZipMap
+    option the LinearSVC converter does not declare, see the exporter-refused rows above). Declaring the option on the registered
+    converter, the documented update_registered_converter route, makes it export; these rows are labelled non-default."""
+    from sklearn.feature_extraction.text import CountVectorizer, TfidfVectorizer
+    from sklearn.pipeline import Pipeline
+    from sklearn.svm import LinearSVC
+    from skl2onnx import to_onnx, update_registered_converter
+    from skl2onnx.common.data_types import StringTensorType
+    from skl2onnx.common.shape_calculator import calculate_linear_classifier_output_shapes
+    from skl2onnx.operator_converters.linear_classifier import convert_sklearn_linear_classifier
+    update_registered_converter(LinearSVC, "SklearnLinearSVC", calculate_linear_classifier_output_shapes, convert_sklearn_linear_classifier,
+                                options={"zipmap": [True, False, "columns"], "nocl": [True, False], "output_class_labels": [False, True], "raw_scores": [True, False]})
+    pipeline_case("ct_LinearSVC_registered_nozipmap", "non-default", full(lambda: LinearSVC(max_iter=2000)), "bin", tol=1e-4, nozipmap=True,
+                  note="non-default: LinearSVC converter registered with the zipmap option, ZipMap off (the exported ZipMap of a binary LinearSVC is refused by ONNX Runtime)")
+    words = ["cat", "dog", "mat", "sat", "the", "and", "friends", "Hello", "World", "quick", "fox", "lazy", "jumps", "over", "a", "is", "big", "red"]
+    docs = np.array([" ".join(rng.choice(words, int(rng.integers(2, 9)))) for _ in range(120)])
+    y = np.array([int("cat" in d or "fox" in d) for d in docs])
+    test = np.array([" ".join(rng.choice(words + ["zebra"], int(rng.integers(1, 9)))) for _ in range(16)] + ["", "the"])
+    for vname, mk in [("count", lambda: CountVectorizer()), ("tfidf", lambda: TfidfVectorizer(ngram_range=(1, 2)))]:
+        pipe = Pipeline([("vec", mk()), ("m", LinearSVC())]).fit(docs, y)
+        record(f"text_{vname}_LinearSVC_registered_nozipmap", "non-default",
+               lambda pipe=pipe: to_onnx(pipe, initial_types=[("text", StringTensorType([None, 1]))], target_opset={"": 17, "ai.onnx.ml": 3},
+                                         options={id(pipe.steps[-1][1]): {"zipmap": False}}),
+               lambda: {"text": test.astype(object).reshape(-1, 1)}, 1e-4, "non-default: LinearSVC converter registered with the zipmap option, ZipMap off")
 
 
 def text_cases():

@@ -1,6 +1,6 @@
 # Tree-ensemble operators (`ai.onnx.ml`)
 
-`TreeEnsembleRegressor` and `TreeEnsembleClassifier` (domain `ai.onnx.ml`, opsets 1 to 3, including the `*_as_tensor` attributes of opset 3), `TreeEnsemble` (opset 5, with `BRANCH_MEMBER`) and `ZipMap` (opset 1). These are what scikit-learn (skl2onnx), XGBoost and LightGBM (onnxmltools) export, with their default options: string class labels and the ZipMap that ends a scikit-learn or LightGBM classifier are supported. A model's other operators in these exports are `Cast` and `Identity` (which already ran). The rest of `ai.onnx.ml` is not implemented.
+`TreeEnsembleRegressor` and `TreeEnsembleClassifier` (domain `ai.onnx.ml`, opsets 1 to 3, including the `*_as_tensor` attributes of opset 3), `TreeEnsemble` (opset 5, with `BRANCH_MEMBER`) and `ZipMap` (opset 1). These are what scikit-learn (skl2onnx), XGBoost and LightGBM (onnxmltools) export, with their default options: string class labels and the ZipMap that ends a scikit-learn or LightGBM classifier are supported. A model's other operators in these exports are `Cast` and `Identity` (which already ran). The other operators of the domain (preprocessing, encoders, linear models and SVMs) have their own sections below, strings and the string operators are in [ops-strings.md](ops-strings.md), and [Pipelines](#pipelines) lists scikit-learn pipelines that use them together.
 
 The text is normative for the kernels. Semantics the ONNX text (`Operators-ml.md`) leaves open were settled by ONNX Runtime 1.31.1's output on crafted models; where ONNX Runtime contradicts the specification, the specification is followed and the difference is listed under "Differences from ONNX Runtime".
 
@@ -42,7 +42,7 @@ C is the length of `classlabels_int64s`. Votes are summed per class in the same 
 The tensor layer has no string type and no map type, and the numeric kernels never see them. A string tensor or a sequence of maps travels through a plan as one opaque rank-1 `U8` tensor (the packed-value family of `PackedValue`, kinds `StringTensor` and `MapSequence`; the layout is internal and may change). `TensorInfo.Kind` says which: `TensorInfoKind.StringTensor` or `TensorInfoKind.SequenceOfMaps`.
 
 - **Where they come from.** A classifier with `classlabels_strings` (its output 0), ZipMap, a string graph input and a string initializer. A string initializer is held as a packed string tensor.
-- **Where they go.** Only `Identity` takes them (it is a view of its input). Any other operator that would receive one fails when the session is created with `SessionErrorKind.UnsupportedOperator`, naming the operator, rather than reading garbage. The check follows the values from where they enter through `Identity` nodes.
+- **Where they go.** `Identity` (a view of its input), the data-movement and comparison operators of the default domain (Reshape, Concat, Gather, Slice, Where, Equal, Cast to and from strings, ... listed in [ops-strings.md](ops-strings.md)), the string operators, and the kernels of this domain that read strings. Any other operator that would receive one fails when the session is created with `SessionErrorKind.UnsupportedOperator`, naming the operator ("cannot take strings"), rather than reading garbage. The check follows the values from where they enter.
 - **Size.** The output size of a string-label classifier depends on which labels win, so that kernel allocates its outputs when it runs, from the run's arena. Steady-state runs allocate nothing from the heap in the numeric path; reading the result into `string[]` and dictionaries allocates, as any managed result does.
 - **Strings are UTF-8**; invalid bytes read back as U+FFFD. The readers check every length against the bytes that remain before allocating, refuse more than 2^29 strings or a key set of no keys, and throw `FormatException` for cut-short or inconsistent bytes and `ArgumentException` for a tensor that is not the kind asked for.
 
@@ -60,9 +60,9 @@ Traversal is comparisons and sums in a fixed order, so fast and exact mode run t
 
 ## Not supported
 
-- Other `ai.onnx.ml` operators (`LabelEncoder`, `ArrayFeatureExtractor`, `Binarizer`, the scalers, encoders, imputers, SVM and linear models) and string operators in the default domain. Models whose export puts one of these in front of the trees fail at session creation naming the operator.
+- Map-typed graph inputs (`DictVectorizer` pipelines exported with a `map(string, float)` input).
 - float16 inputs; more than 2^20 targets or classes.
-- A string or map value consumed by anything but `Identity` (above).
+- A string or map value consumed by an operator that is not in the list of [ops-strings.md](ops-strings.md) (above).
 - The GPU package has no kernels for these operators; a session with `Device = Gpu` keeps them on the CPU, the node's reason being "not an ONNX-domain operator", and runs the same results. With `RequireGpu` it fails naming them.
 
 ## Differences from ONNX Runtime 1.31.1

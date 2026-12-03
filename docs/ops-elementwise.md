@@ -36,7 +36,7 @@ the exact transcendentals of `exact-transcendentals.md`.
 "All numeric" is f16, f32, f64, i8, i16, i32, i64, u8, u16, u32, u64. Add and Mul take f16, f32, f64 and the integers. Half-precision arithmetic is done in single precision and rounded to nearest even once, which is exact for + - * /.
 
 Not implemented (reported as `Unsupported` when the model is loaded): arithmetic on bf16;
-string tensors; the float8 and 4-bit types (Cast to or from them); double-precision Exp, Log, Tanh, Sigmoid, Erf, Gelu, LeakyRelu,
+the float8 and 4-bit types (Cast to or from them); double-precision Exp, Log, Tanh, Sigmoid, Erf, Gelu, LeakyRelu,
 HardSigmoid and HardSwish (they take f32 only); Pow with integer types narrower than 32 bits.
 Operators of opsets before 6 (and the broadcast attributes of Add before 7) are not served.
 

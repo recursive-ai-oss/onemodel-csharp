@@ -2,6 +2,19 @@
 
 All notable changes are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- String tensors through the default domain: Reshape, Flatten, Squeeze, Unsqueeze, Concat, Gather, GatherElements, GatherND, Slice, Split, Transpose, Expand, Tile, Where, ScatterND, ScatterElements, Compress, ReverseSequence, DepthToSpace, SpaceToDepth, Equal, Shape, Size and Cast between strings and numbers accept string tensors, with the numeric operator's own broadcasting, axes and errors. Other operators still refuse them when the session is created, naming the operator.
+- String operators: `StringConcat`, `StringNormalizer`, `StringSplit`, `RegexFullMatch` (RE2 syntax on a linear-time engine; unsupported constructs are refused at session creation), `TfIdfVectorizer` (int and string inputs, all modes) and the `com.microsoft` `Tokenizer` that scikit-learn text pipelines export. All exact; checked against ONNX Runtime 1.31.1 on 295 cases and the backend cases. Semantics and the differences from ONNX Runtime: `docs/ops-strings.md`.
+- `ModelInputs` and `ModelOutputs`, and `Model.Run(ModelInputs, IReadOnlyList<string>?)`: run a model with several named inputs of mixed kinds (numbers, booleans, strings) and read outputs by name (`Floats`, `Int64s`, `Values<T>`, `Strings`, `Int64Maps`, `StringMaps`, `ShapeOf`), as a ColumnTransformer pipeline needs. `TensorInfo.StringDims` and `HasStringShape` give a string input's declared shape.
+- Guide: `docs/guide/sklearn-pipelines.md`; the pipeline matrix checked against ONNX Runtime is in `docs/ops-ml.md`.
+
+### Changed
+
+- `docs/ops-elementwise.md` no longer lists string tensors as not implemented.
+
 ## [1.4.0] - 2026-12-02
 
 Tree-ensemble models from scikit-learn, XGBoost and LightGBM load and run in pure managed code, exported with their default options, including string class labels and ZipMap probability maps. Additive: no breaking change, and results of every other operator are unchanged bit for bit. `RecursiveAI.OneModel.Training` and `RecursiveAI.OneModel.Gpu` have no changes of their own and move to 1.4.0 with it (the GPU package keeps these operators on the CPU).

@@ -7,6 +7,7 @@ How to use the library, with examples that are built and run in CI (`tests/Guide
 | Run an ONNX model in a few lines, then with options, named tensors and limits | [getting-started.md](getting-started.md) |
 | Work with tensors: creation, views, arithmetic, who owns the memory, scopes | [tensors.md](tensors.md) |
 | Run a scikit-learn, XGBoost or LightGBM model: labels, probabilities, ZipMap, string classes | [tree-models.md](tree-models.md) |
+| Run a whole scikit-learn pipeline (ColumnTransformer, text vectorizers, any estimator) with named inputs | [sklearn-pipelines.md](sklearn-pipelines.md) |
 | Know what can go wrong and what to catch | [errors.md](errors.md) |
 | Save a model in the OneModel format, or tell what a file is | [format.md](format.md) |
 | Train a model, checkpoint it and resume | [training.md](training.md) |

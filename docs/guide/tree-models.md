@@ -63,10 +63,10 @@ foreach (TensorInfo info in session.Outputs)
 }
 ```
 
-A string input is made with `ModelValues.Strings(...)`. Strings and maps only pass through a graph: the operators that read them are the tree classifier (which writes string labels) and `ZipMap`; every other operator refuses them when the session is created.
+A string input is made with `ModelValues.Strings(...)`. Strings and maps travel through a graph: the tree classifier writes string labels, `ZipMap` writes maps, and the string operators and the data-movement operators of the default domain read strings ([ops-strings.md](../ops-strings.md)); an operator that cannot read them refuses them when the session is created.
 
 ## Good to know
 
 - Fast and exact mode give the same bits for the tree operators; exact mode only refuses `PROBIT` post transforms and the post transforms of the opset 5 `TreeEnsemble`.
 - A `Device = Gpu` session keeps these operators on the CPU.
-- Models that need other `ai.onnx.ml` operators (a scaler, a one-hot encoder, `LabelEncoder`) in front of the trees are not covered; see [ops-ml.md](../ops-ml.md).
+- A pipeline with a scaler, a one-hot encoder or `LabelEncoder` in front of the trees runs too: [sklearn-pipelines.md](sklearn-pipelines.md).
