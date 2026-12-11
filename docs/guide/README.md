@@ -14,6 +14,7 @@ How to use the library, with examples that are built and run in CI (`tests/Guide
 | Turn a model written in C# into a graph that runs and saves like an imported one | [tracing.md](tracing.md) |
 | Move code over from Microsoft.ML.OnnxRuntime | [migrating-from-onnxruntime.md](migrating-from-onnxruntime.md) |
 | Move code over from TorchSharp | [migrating-from-torchsharp.md](migrating-from-torchsharp.md) |
+| Publish with NativeAOT and keep the fast kernels | [nativeaot.md](nativeaot.md) |
 
 ## The three layers
 
@@ -32,4 +33,4 @@ You use the lowest one that does the job.
     dotnet add package RecursiveAI.OneModel
     dotnet add package RecursiveAI.OneModel.Training      # only to train
 
-Both packages reference nothing but the .NET shared framework (net10.0). They run unchanged on Linux, macOS and Windows, x64 and arm64, and in a browser (WebAssembly). Under NativeAOT see the note in the [README](../../README.md).
+Both packages reference nothing but the .NET shared framework (net10.0). They run unchanged on Linux, macOS and Windows, x64 and arm64, and in a browser (WebAssembly). Under NativeAOT, set the instruction set you target: [nativeaot.md](nativeaot.md).

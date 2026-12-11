@@ -2,7 +2,7 @@
 
 Normative, language-neutral notes live here, one file per topic, so a port can follow them without the C# code.
 
-Looking for how to use the library? See the [usage guide](guide/README.md).
+Looking for how to use the library? See the [usage guide](guide/README.md). Building from source: [building.md](building.md).
 
 | Topic | File |
 |---|---|

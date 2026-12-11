@@ -4,7 +4,7 @@
     <AssemblyName>$(PackagePrefix).$(LibName)</AssemblyName>
     <RootNamespace>$(PackagePrefix).$(LibName)</RootNamespace>
     <PackageId>$(PackagePrefix).$(LibName)</PackageId>
-    <Description>A neural-network runtime for .NET in pure managed C# with no dependency beyond the shared framework: ONNX import, graph optimization and SIMD CPU kernels for inference; training is in RecursiveAI.OneModel.Training.</Description>
+    <Description>Run ONNX models in .NET in pure C# with no native binaries: SIMD CPU kernels close to ONNX Runtime's speed on Linux, macOS, Windows, NativeAOT and WebAssembly, and an opt-in exact mode with bit-identical results on every machine. Training is in RecursiveAI.OneModel.Training, GPU support in RecursiveAI.OneModel.Gpu.</Description>
     <PackageValidationBaselineVersion>1.5.0</PackageValidationBaselineVersion>
     <IsAotCompatible>true</IsAotCompatible>
     <IsTrimmable>true</IsTrimmable>

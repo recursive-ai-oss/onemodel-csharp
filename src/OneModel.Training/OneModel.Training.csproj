@@ -5,7 +5,7 @@
     <RootNamespace>$(PackagePrefix).$(LibName).Training</RootNamespace>
     <PackageId>$(PackagePrefix).$(LibName).Training</PackageId>
     <PackageValidationBaselineVersion>1.5.0</PackageValidationBaselineVersion>
-    <Description>Training for the OneModel runtime, on the tensor layer's reverse-mode autodiff: modules (linear, convolution, batch and layer norm, embedding, dropout, multi-head attention, transformer encoder layer), losses, SGD, Adam and AdamW with gradient clipping and learning-rate schedules, bit-exact checkpoints, and gradient checking.</Description>
+    <Description>Train neural networks in .NET in pure C# with no native binaries, on the RecursiveAI.OneModel runtime: autodiff, modules, losses, SGD/Adam/AdamW, bit-exact checkpoints, fine-tuning of imported ONNX models, and tracing a trained model into a graph the runtime runs.</Description>
     <IsAotCompatible>true</IsAotCompatible>
     <IsTrimmable>true</IsTrimmable>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>

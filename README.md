@@ -1,87 +1,105 @@
 # OneModel
 
-A neural-network runtime for .NET in pure managed C#, with no native binaries and no dependency beyond the shared framework. It loads ONNX models and its own format, optimizes the graph and runs it on SIMD CPU kernels, and it trains models on the same kernels.
+**Run ONNX models and train neural networks in .NET, in pure C# with no
+native binaries.** One package runs on Linux, macOS and Windows, x64 and
+arm64, under NativeAOT and in the browser (WebAssembly), on SIMD CPU kernels
+that keep close to ONNX Runtime's speed. An opt-in exact mode gives
+bit-identical results on every machine.
 
-What works:
+[![NuGet](https://img.shields.io/nuget/v/RecursiveAI.OneModel)](https://www.nuget.org/packages/RecursiveAI.OneModel)
+[![CI](https://github.com/recursive-ai-oss/onemodel-csharp/actions/workflows/ci.yml/badge.svg)](https://github.com/recursive-ai-oss/onemodel-csharp/actions/workflows/ci.yml)
+[![.NET 10](https://img.shields.io/badge/.NET-10.0-512BD4)](#install)
+[![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#license)
 
-- **Inference:** ONNX import (our own protobuf reader, any opset from 7, external data), graph passes (constant folding, weight prepacking, conv/GEMM/attention fusions), memory planning, thread-safe sessions and the one-line `Model.Load(...).Run(...)`. Coverage of the ONNX backend test suite is published in [docs/conformance.md](docs/conformance.md), gaps included; control flow (`If`, `Loop`, `Scan`), sequences and optionals run.
-- **Data types:** fp32, fp16/bf16 models and weight storage, int8 (dynamic and static quantization, per-channel weights, QDQ graphs).
-- **Kernels:** AVX2, AVX-512, NEON and portable SIMD for matrix products, convolution, depthwise convolution, attention, recurrent layers, norms and reductions; a fixed-chunk thread pool, so results do not depend on the thread count.
-- **Exact mode:** opt-in, bit-identical outputs across operating systems, CPUs, instruction sets, thread counts and WebAssembly ([docs/exact-mode.md](docs/exact-mode.md), [docs/golden-hashes.md](docs/golden-hashes.md)).
-- **Own format:** save and load an imported model in a simple memory-mappable format ([docs/format.md](docs/format.md)).
-- **Training** (package `RecursiveAI.OneModel.Training`): reverse-mode autodiff on the tensor layer, modules, losses, SGD/Adam/AdamW, learning-rate schedules, deterministic data loading, bit-exact checkpoints, and tracing a module into a graph that runs and saves like an imported one ([docs/training.md](docs/training.md), [docs/tracing.md](docs/tracing.md)).
+## Install
 
-- **GPU** (package `RecursiveAI.OneModel.Gpu`): the same sessions on Vulkan (Windows, Linux), Metal (Apple silicon) or browser WebGPU, from managed code, with per-operator CPU fallback ([below](#running-on-the-gpu)).
+```sh
+dotnet add package RecursiveAI.OneModel
+```
 
-Speed and memory against ONNX Runtime on x64 and arm64, slower rows included: [docs/performance.md](docs/performance.md). The public API follows Semantic Versioning from 1.0; changes are in [CHANGELOG.md](CHANGELOG.md).
+## Quick start
 
-## Layout
+```csharp
+using RecursiveAI.OneModel;
+using RecursiveAI.OneModel.Graph;
 
-| Path | Holds |
-|---|---|
-| `src/OneModel` | the library, package `RecursiveAI.OneModel` |
-| `src/OneModel.Training` | training, package `RecursiveAI.OneModel.Training` |
-| `src/OneModel.Gpu` | the GPU backend, package `RecursiveAI.OneModel.Gpu` (on [RecursiveAI.OneGpu](https://www.nuget.org/packages/RecursiveAI.OneGpu)) |
-| `tests/OneModel.Tests` | unit tests (xUnit v3) |
-| `tests/OneModel.Gpu.Tests` | GPU tests; skipped, with the reason printed, on a machine with no GPU device |
-| `tests/AotSmoke`, `tests/GpuAotSmoke`, `tests/WasmSmoke` | NativeAOT, GPU NativeAOT and browser-wasm smoke apps |
-| `tests/GuideSamples` | the examples of the usage guide, built and run in CI |
-| `tests/OnnxSweep` | runs the ONNX backend test cases and writes the conformance table |
-| `bench/Micro` | BenchmarkDotNet micro-benchmarks and kernel timing |
-| `bench/Bar` | side-by-side timing against ONNX Runtime (the only place it is referenced) |
-| `tools/` | scripts that fetch and export reference models, produce reference outputs and compare output hashes across machines |
-| `fuzz/` | SharpFuzz targets |
-| `docs/` | normative notes; see [docs/README.md](docs/README.md) |
+// Load an ONNX file and run it: input names and shapes come from the model.
+using var model = Model.Load("model.onnx");
+float[] scores = model.Run(new float[16]);
 
-## Running a model
+// The same model in exact mode: the same bits on every OS, CPU, thread count and in WebAssembly.
+using var exact = Model.Load("model.onnx", new ModelOptions { Mode = ArithmeticMode.Exact });
+float[] same = exact.Run(new float[16]);
+```
 
-    using var m = Model.Load("model.onnx");
-    float[] v = m.Run(tokens);          // float[], long[] or int[] in; names and shapes come from the model
+`Run` takes `float[]`, `long[]` (token ids) or `int[]` and is safe to call
+from many threads. For several named inputs, tensors, limits on untrusted
+files and allocation-free runs, read [getting started](docs/guide/getting-started.md).
 
-The usage guide, with examples that CI builds and runs, is in [docs/guide](docs/guide/README.md): getting started, tensors and who owns their memory, errors, the file format, training and checkpoints, tracing, and migration notes from ONNX Runtime and TorchSharp.
+## Speed
 
-For several named inputs or outputs, of any mix of numbers, strings and maps, fill a `ModelInputs` and call `Model.Run(inputs)`; the `ModelOutputs` it returns reads each output by name ([docs/guide/sklearn-pipelines.md](docs/guide/sklearn-pipelines.md)). For tensors, exact mode (`new ModelOptions { Mode = ArithmeticMode.Exact }`, `using RecursiveAI.OneModel.Graph;`), a thread limit, an optimization level or compact fp16/bf16 weight storage, use `m.Session` or `Session.Load` directly. A model with operators that are not supported fails to load with an exception that lists every missing one; supported operators and opsets are in [docs/conformance.md](docs/conformance.md). Tree models exported by skl2onnx or onnxmltools (scikit-learn, XGBoost, LightGBM) run with the exporters' default options, string labels and ZipMap included: [docs/guide/tree-models.md](docs/guide/tree-models.md), [docs/ops-ml.md](docs/ops-ml.md). Whole scikit-learn pipelines (ColumnTransformer, text vectorizers) run too, with several named inputs of mixed kinds: [docs/guide/sklearn-pipelines.md](docs/guide/sklearn-pipelines.md).
+Time per run against ONNX Runtime 1.31.1 on CPU, batch 1, in the default
+fast mode (below 1 is faster than ONNX Runtime). x64 is a Ryzen 9 7950X3D, arm64 an Apple M2;
+"all" is every core.
 
-68 scikit-learn pipelines exported with skl2onnx's default options are verified against ONNX Runtime 1.31.1: [docs/ops-ml.md#pipelines](docs/ops-ml.md#pipelines). How graphs are planned and run: [docs/graph-runtime.md](docs/graph-runtime.md). `ModelFormat.Convert` saves an ONNX model in our own format, and `Model.Load` reads either.
+| Model | x64, 1 thread | x64, all | arm64, 1 thread | arm64, all |
+|---|---|---|---|---|
+| BERT-base (fp32) | 1.11 | 0.60 | 1.04 | 0.99 |
+| ResNet-50 (fp32) | 1.18 | 1.02 | 0.98 | 0.70 |
+| MobileNetV3-Large (fp32) | 1.46 | 0.80 | 0.81 | 0.60 |
+| Whisper-small encoder (fp32) | 1.23 | 0.52 | 1.41 | 1.05 |
+| ResNet-50 (int8) | 1.38 | 0.36 | 1.46 | 0.96 |
+| BERT-base (int8) | 2.44 | 1.20 | 1.24 | 1.06 |
 
-### NativeAOT users: set `IlcInstructionSet`
+The biggest loss is int8 matrix products on one x64 thread, about 2 to 2.8
+times slower. [Every row, peak memory and why the slow ones are slow →](docs/performance.md)
 
-A NativeAOT binary targets the x86-64 baseline unless told otherwise, and the library then silently runs its 4-lane kernels instead of the AVX2 or AVX-512 ones. Results are the same, but slower. Publish with the instruction set you target, for example:
+## Why OneModel
 
-    dotnet publish -c Release -p:IlcInstructionSet=x86-64-v3     # AVX2 and FMA machines (2013 and later)
-    dotnet publish -c Release -p:IlcInstructionSet=native         # the machine you publish on
+- **Nothing native to ship.** ONNX Runtime and TorchSharp bring native
+  libraries for each platform; OneModel is managed code that references
+  nothing beyond the .NET shared framework, so it publishes with NativeAOT,
+  trims, and runs in a browser.
+- **Broad ONNX coverage.** Any opset from 7, external data, control flow,
+  fp16/bf16 and int8 (dynamic, static and QDQ) models, and the whole
+  `ai.onnx.ml` domain: scikit-learn, XGBoost and LightGBM models and full
+  scikit-learn pipelines run as exported. A model with unsupported
+  operators fails to load and names every one. Results against the ONNX
+  backend test suite, gaps included: [conformance](docs/conformance.md).
+- **Reproducible.** Results never depend on the thread count. Exact mode
+  goes further: bit-identical outputs across operating systems, CPUs,
+  instruction sets and WebAssembly, for about 1.1 to 2.7 times the
+  time of fast mode, because it gives up fused multiply-add and some graph
+  fusions ([exact mode](docs/exact-mode.md),
+  [its cost per model](docs/golden-hashes.md#exact-versus-fast-indicative)).
+- **Training in C#.** `RecursiveAI.OneModel.Training` adds autodiff,
+  modules, losses, SGD/Adam/AdamW, bit-exact checkpoints, fine-tuning of
+  imported ONNX models, and saving a model trained in C# as a file that the
+  runtime loads like an ONNX model ([training](docs/guide/training.md)).
+- **GPU without CUDA.** `RecursiveAI.OneModel.Gpu` runs the same sessions
+  on Vulkan (Windows, Linux), Metal (Apple silicon) or browser WebGPU,
+  calling the platform's own graphics API from managed code, with
+  per-operator CPU fallback ([GPU](docs/gpu.md), [speed](docs/bench.md)).
 
-`Session.KernelPath` reports which kernels a session chose (`Avx2`, `Avx512`, `Neon`, `Portable128`, `Scalar`). `tests/AotSmoke` publishes with `x86-64-v3` and fails if an x64 machine does not pick AVX2 or AVX-512. The ordinary JIT build needs nothing: it checks the hardware at start-up.
+## Where to go
 
-## Running on the GPU
+- **Using it:** the [usage guide](docs/guide/README.md): getting started,
+  tensors, scikit-learn and tree models, errors, the OneModel file format,
+  training, tracing, [NativeAOT](docs/guide/nativeaot.md).
+- **Moving over:** [from ONNX Runtime](docs/guide/migrating-from-onnxruntime.md),
+  [from TorchSharp](docs/guide/migrating-from-torchsharp.md).
+- **Specifications:** [docs](docs/README.md): operators, kernels, exact
+  mode, graph passes, the file format.
+- **Evidence:** [CPU performance](docs/performance.md),
+  [GPU performance](docs/bench.md), [ONNX conformance](docs/conformance.md),
+  [reference models](docs/reference-models.md).
+- **Building from source:** [building](docs/building.md).
+- **What changed:** [CHANGELOG.md](CHANGELOG.md).
 
-`RecursiveAI.OneModel.Gpu` runs a model's operators on the graphics processor: Vulkan on NVIDIA, AMD and Intel (Windows, Linux), Metal on Apple silicon and WebGPU in the browser,
-through the platform's own graphics API with no native binaries of ours and no CUDA. Operators it has a kernel for run on the device, the rest stay on the CPU, and tensors cross
-only at the borders of runs of device operators. `RequireGpu` turns a fallback into a session-creation error that names every operator; `GetDiagnostics` lists where each
-operator ran and why the others did not. Every model of the reference set (MiniLM, BERT-base, ResNet-50, MobileNetV3, the detector, the recognizer, Whisper-small, fp32, fp16 and int8)
-runs as one region on the desktop backends.
+## License
 
-    using RecursiveAI.OneModel.Gpu;
-    using RecursiveAI.OneModel.Graph;
+Licensed under either of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE)
+at your option. Third-party material is listed in
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
-    OneModelGpu.Register();                                                    // once per process
-    using var session = Session.Load("model.onnx", new ModelOptions { Device = ComputeDevice.Gpu, RequireGpu = true });
-    using SessionOutputs outputs = session.Run(inputs);
-
-Exact mode on the GPU is reproducible on one device and driver (two runs give the same bits), not across machines: the CPU's bit-identical-everywhere promise does not extend to it.
-Speed against ONNX Runtime's GPU providers on the same machine ([docs/bench.md](docs/bench.md), one benchmark-gate run): on an RTX 4070 (Vulkan) all 14 comparable rows are within 1.5 times the WebGPU
-provider (worst ResNet-50 at batch 8, 1.40); on an Apple M2 12 of 14 are, and **ResNet-50 in float32 misses: 2.16 (batch 1) and 2.21 (batch 8) times Core ML on the GPU** (0.82 and 0.81 times the WebGPU
-provider on Metal); in Chrome all 12 are within 2.5 times onnxruntime-web. Operator coverage, placement rules, memory and errors: [docs/gpu.md](docs/gpu.md).
-
-## Building
-
-The .NET SDK in `global.json` is required. Build output goes to `$ONEMODEL_ARTIFACTS` (default: a folder in the temp directory), never into the checkout.
-
-    dotnet build -c Release
-    dotnet test --solution OneModel.slnx -c Release
-
-`-c Checked` builds optimized code with the `CHECKED` symbol, which enables bounds assertions at kernel entry points and poisons freed buffers. Tests and fuzzing run in `Checked`.
-
-## Licence
-
-`MIT OR Apache-2.0`, see [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE). Third-party material is listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+Copyright (c) Recursive AI, LLC.

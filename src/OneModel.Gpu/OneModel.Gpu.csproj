@@ -4,7 +4,7 @@
     <AssemblyName>$(PackagePrefix).$(LibName).Gpu</AssemblyName>
     <RootNamespace>$(PackagePrefix).$(LibName).Gpu</RootNamespace>
     <PackageId>$(PackagePrefix).$(LibName).Gpu</PackageId>
-    <Description>Runs RecursiveAI.OneModel models on the GPU: Vulkan, Metal and browser WebGPU from pure C#, with per-operator CPU fallback.</Description>
+    <Description>Runs RecursiveAI.OneModel models on the GPU in pure C# with no native binaries or CUDA: Vulkan, Metal and browser WebGPU, with per-operator CPU fallback.</Description>
     <IsAotCompatible>true</IsAotCompatible>
     <IsTrimmable>true</IsTrimmable>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
