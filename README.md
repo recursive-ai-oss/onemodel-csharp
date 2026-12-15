@@ -1,5 +1,7 @@
 # OneModel
 
+[Website](https://recursiveai.org/onemodel/) · [Docs](https://recursiveai.org/onemodel/docs/) · [Cookbook](https://recursiveai.org/onemodel/cookbook/)
+
 **Run ONNX models and train neural networks in .NET, in pure C# with no
 native binaries.** One package runs on Linux, macOS and Windows, x64 and
 arm64, under NativeAOT and in the browser (WebAssembly), on SIMD CPU kernels
