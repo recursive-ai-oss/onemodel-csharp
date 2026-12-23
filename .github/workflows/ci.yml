@@ -25,6 +25,7 @@ env:
 
 jobs:
   build:
+    name: build, test and NativeAOT (${{ matrix.rid }})
     strategy:
       fail-fast: false
       matrix:
@@ -34,7 +35,7 @@ jobs:
           - { os: ubuntu-24.04-arm, rid: linux-arm64 }
           - { os: macos-latest, rid: osx-arm64 }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -74,28 +75,6 @@ jobs:
           APP="$RUNNER_TEMP/golden/GoldenModels.dll" tools/golden_ci.sh jit
           ONEMODEL_THREADS=1 APP="$RUNNER_TEMP/golden/GoldenModels.dll" tools/golden_ci.sh jit
           DOTNET_EnableHWIntrinsic=0 APP="$RUNNER_TEMP/golden/GoldenModels.dll" tools/golden_ci.sh jit
-
-  aot:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: windows-latest, rid: win-x64 }
-          - { os: ubuntu-latest, rid: linux-x64 }
-          - { os: ubuntu-24.04-arm, rid: linux-arm64 }
-          - { os: macos-latest, rid: osx-arm64 }
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Artifacts directory
-        shell: bash
-        run: echo "ONEMODEL_ARTIFACTS=$RUNNER_TEMP/artifacts" >> "$GITHUB_ENV"
-      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
-        with:
-          global-json-file: global.json
       - name: Native AOT toolchain (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang zlib1g-dev
